@@ -385,6 +385,27 @@ class TranscriptAnalysis(BaseModel):
     )
 
 
+
+# How a good clip looks in each kind of video. Shared by the video analysis, the
+# rerank, the per-clip review and the live agent, so they all judge the same way.
+CONTENT_PLAYBOOKS = """FIRST, RECOGNISE THE KIND OF VIDEO, THEN USE ITS PLAYBOOK:
+- GAMEPLAY / LIVE STREAM: a moment is setup -> action -> reaction -> aftermath. Start a few seconds before the play so the viewer knows what is at stake ("last life", "final round", "watch this"), keep the peak (clutch, fail, jump scare, rage, absurd glitch, funny chat interaction) and end when the reaction settles (the laugh, the comment after). Game noise with no speech and no voice peak is not a clip.
+- PODCAST / CONVERSATION: a full exchange. Include the question or provocation that starts it and end on the punchline, the comeback or the conclusion. Best: hot takes, disagreements, confessions, personal stories, numbers that surprise, jokes between hosts. Never start mid-answer.
+- INTERVIEW: question + complete answer. Best: revealing, emotional, controversial or surprising answers. The question must be in the clip (or obvious from the first sentence).
+- REACT / COMMENTARY: what they react to (enough to understand it) + the reaction + their opinion.
+- CLASS / TUTORIAL / EXPLAINER: one problem and its solution, one tip with its result, one common mistake and the fix.
+- TALK / SERMON / MOTIVATIONAL: one complete idea that builds to a quotable ending.
+- VLOG / STORY: one complete mini-story with its climax and payoff.
+
+THE COLD-VIEWER TEST (every clip must pass it):
+- Someone scrolling who never saw this video must understand the first sentence. If it leans on something said before ("isso", "ele", "ela", "aí", "então", "por isso", "e foi quando", "mas", "that", "so", "and then"), start earlier, where that thing is introduced.
+- If it opens with an answer, include the question. If it opens with a reaction, include what caused it.
+- It ends on the payoff (punchline, laugh, answer, conclusion, result), never mid-sentence or mid-story.
+
+THE "SO WHAT" TEST (drop clips that are flat):
+- Something must happen: tension, a laugh, a surprise, a strong opinion, a useful takeaway, a big emotion. Small talk, logistics, reading names, describing the obvious and repeating a point are not clips.
+- When in doubt, choose fewer clips that are clearly strong over more clips that are lukewarm."""
+
 # Enhanced system prompt with virality scoring and B-roll detection
 transcript_analysis_system_prompt = """You are an expert transcript analyst for short-form video editing.
 
@@ -421,6 +442,8 @@ CONTENT NEUTRALITY RULES:
 3. Evaluate segments only on clip quality: clarity, self-contained value, hook strength, emotional impact, specificity, and shareability
 4. Do not refuse analysis just because the speaker describes risky, offensive, or uncomfortable subject matter
 5. Only downgrade a segment when the transcript itself is weak, confusing, repetitive, unusable, or a poor standalone clip
+
+""" + CONTENT_PLAYBOOKS + """
 
 SEGMENT SELECTION CRITERIA:
 1. STRONG HOOKS: Attention-grabbing opening lines
@@ -728,7 +751,10 @@ Judge each candidate only on its own transcript text:
 4. Specificity and energy: concrete details, numbers, strong opinions, emotion, or humor beat vague talk.
 5. Shareability: would someone send this to a friend or save it?
 
+""" + CONTENT_PLAYBOOKS + """
+
 Rules:
+- A candidate that fails the cold-viewer test or the "so what" test belongs below 50, however catchy its title.
 - Stay content-neutral: never downgrade a candidate just because its topic is sensitive, controversial, or adult.
 - Rank every candidate exactly once, using the given candidate_id values.
 - Scores are comparative: spread them out so better clips clearly score higher. The best candidate should usually land between 80 and 95; weak, contextless, or filler candidates belong below 50.
@@ -1638,6 +1664,51 @@ def _snap_segment_bounds(
     return start_line["start_seconds"], end_line["end_seconds"]
 
 
+# A clip that opens on one of these leans on something said before it.
+_DANGLING_OPENERS = re.compile(
+    r"^(?:e|mas|aí|então|entao|daí|dai|por isso|isso|ele|ela|eles|elas|"
+    r"também|tambem|porque|pois|só que|e aí|e foi|foi quando|"
+    r"and|but|so|then|he|she|they|because|which)(?=[\s,.!?]|$)",
+    re.IGNORECASE,
+)
+CONTEXT_PULL_MAX_SECONDS = 15
+
+
+def _pull_start_for_context(
+    segment: "TranscriptSegment",
+    transcript_lines: List[Dict[str, Any]],
+    start_seconds: int,
+    end_seconds: int,
+    max_duration: int,
+) -> int:
+    """Start one or two lines earlier when the clip opens mid-thought.
+
+    The cold-viewer test is in the prompt too, but models still open on "aí ele
+    falou...": the earlier line usually says who or what. Never more than
+    CONTEXT_PULL_MAX_SECONDS back, never past the longest accepted clip.
+    """
+    index = next((i for i, line in enumerate(transcript_lines) if line["start_time"] == segment.start_time), None)
+    if index is None:
+        return start_seconds
+    moved = start_seconds
+    while index > 0 and _DANGLING_OPENERS.match(transcript_lines[index]["text"].strip(" \"'-—…")):
+        previous = transcript_lines[index - 1]
+        if (
+            start_seconds - previous["start_seconds"] > CONTEXT_PULL_MAX_SECONDS
+            or end_seconds - previous["start_seconds"] > max_duration
+        ):
+            break
+        index -= 1
+        moved = previous["start_seconds"]
+    if moved != start_seconds:
+        logger.info(
+            "Clip %s-%s opened mid-thought; starting at %s for context",
+            segment.start_time, segment.end_time, transcript_lines[index]["start_time"],
+        )
+        segment.start_time = transcript_lines[index]["start_time"]
+    return moved
+
+
 def _validate_segments(
     segments: List[TranscriptSegment],
     transcript_lines: List[Dict[str, Any]],
@@ -1705,6 +1776,11 @@ def _validate_segments(
                     f"Skipping segment too long: {duration}s (max {max_accepted}s allowed)"
                 )
                 continue
+
+            start_seconds = _pull_start_for_context(
+                segment, transcript_lines, start_seconds, end_seconds, max_accepted
+            )
+            duration = end_seconds - start_seconds
 
             grounded_text = _extract_transcript_text_for_segment(
                 transcript_lines,
@@ -2064,7 +2140,9 @@ You read each finished clip like a viewer on the feed and fix what makes people 
 5. TITLE: is the on-screen title faithful to the clip and does it make people want to watch? If it lies or is flat, "weak_title" and a better hook_title (3-9 words, the transcript's language, no hashtags or emojis).
 🔊 marks a volume peak (shouting, celebrating, a scare, a loud game moment); 🔊🔊 a very strong one.
 Score 1-10 for how well the clip holds from the first to the last second. Below 8 you MUST fix at least one thing.
-Only use timestamps that appear in the lines shown. Only point out what you can read. Return valid JSON only."""
+Only use timestamps that appear in the lines shown. Only point out what you can read. Return valid JSON only.
+
+""" + CONTENT_PLAYBOOKS + """"""
 
 clip_adjust_system_prompt = """You edit clips cut from long videos and live streams.
 The creator saw a finished clip and asked for a change. Change only what they asked; keep everything else as it is.
@@ -2158,7 +2236,9 @@ Do not clip: dead talk, reading donor names, greetings, pieces with no ending (t
 🔊 marks a volume peak well above the stream's average (shouting, celebrating, a scare, a loud game moment); 🔊🔊 is a very strong one. These are usually the best moments.
 Score 1-10: 5 = postable but lukewarm; 6 = a good clip for the channel; 8 = strong; 10 = will go viral. When unsure between two scores, give the lower one.
 Each clip is as long as the moment needs: it starts where the idea starts and ends when it is over, no padding.
-Only use timestamps that appear in the transcript. Return valid JSON only."""
+Only use timestamps that appear in the transcript. Return valid JSON only.
+
+""" + CONTENT_PLAYBOOKS + """"""
 
 
 async def find_live_moments(prompt: str) -> LiveMoments:

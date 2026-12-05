@@ -411,6 +411,63 @@ def build_hook_title_ass(
     return "\n".join(style_lines), events
 
 
+# A caption line ends at a pause this long, at the end of a sentence, or when the
+# next word would not fit across the frame.
+CAPTION_BREAK_GAP_SECONDS = 0.6
+CAPTION_HOLD_SECONDS = 0.3
+_SENTENCE_END = (".", "!", "?", "…")
+
+
+def clean_caption_words(words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Words in spoken order with sane timings: no empty words, no word that
+    starts before the previous one, none that ends before it starts or runs into
+    the next one (Whisper and edited clips produce all of these)."""
+    usable = []
+    for word in words:
+        text = str(word.get("text", "")).strip()
+        try:
+            start, end = float(word["start"]), float(word["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if text:
+            usable.append({**word, "text": text, "start": start, "end": end})
+    usable.sort(key=lambda item: item["start"])
+    for index, word in enumerate(usable):
+        if index:
+            word["start"] = max(word["start"], usable[index - 1]["start"] + 0.01)
+        word["end"] = max(word["end"], word["start"] + 0.05)
+        if index + 1 < len(usable):
+            word["end"] = min(word["end"], max(usable[index + 1]["start"], word["start"] + 0.05))
+    return usable
+
+
+def caption_chunks(
+    words: List[Dict[str, Any]], max_words: int, max_chars: int
+) -> List[List[int]]:
+    """Group word indexes into caption lines: at most ``max_words`` words and
+    ``max_chars`` characters, never across a pause or the end of a sentence."""
+    chunks: List[List[int]] = []
+    current: List[int] = []
+    length = 0
+    for index, word in enumerate(words):
+        size = len(str(word["text"]))
+        if current:
+            previous = words[current[-1]]
+            if (
+                len(current) >= max_words
+                or length + 1 + size > max_chars
+                or word["start"] - previous["end"] > CAPTION_BREAK_GAP_SECONDS
+                or str(previous["text"]).endswith(_SENTENCE_END)
+            ):
+                chunks.append(current)
+                current, length = [], 0
+        current.append(index)
+        length += size + (1 if length else 0)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def build_assemblyai_ass_subtitles(
     video_path: Path,
     clip_start: float,
@@ -460,6 +517,8 @@ def build_assemblyai_ass_subtitles(
             relevant_words = get_words_for_keep_ranges(transcript_data, keep_ranges)
         else:
             relevant_words = get_words_in_range(transcript_data, clip_start, clip_end)
+    # Before the emoji/emphasis indexes are taken: they point into this list.
+    relevant_words = clean_caption_words(relevant_words)
     if not relevant_words and not hook_title:
         logger.warning("No words or hook title available for ASS subtitles")
         return False
@@ -555,7 +614,10 @@ def build_assemblyai_ass_subtitles(
     )
 
     max_words = max(1, int(template.get("max_words_per_line", 4) or 4))
-    chunk_size = max_words
+    # The line never wraps (WrapStyle 2), so it must fit between the margins:
+    # bold capitals are about 0.7 em wide, mixed case about 0.58 em.
+    usable_width = max(200, video_width - 2 * 60)
+    max_chars = max(8, int(usable_width / (font_px * (0.7 if uppercase else 0.58))))
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -614,11 +676,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     line_entrance = "\\fscx92\\fscy92\\t(0,140,\\fscx100\\fscy100)" if word_pop else ""
 
     events: List[str] = []
-    total = len(relevant_words)
-    for chunk_start in range(0, total, chunk_size):
-        chunk = relevant_words[chunk_start : chunk_start + chunk_size]
-        indices = list(range(chunk_start, chunk_start + len(chunk)))
-        chunk_end = float(chunk[-1]["end"])
+    word_chunks = caption_chunks(relevant_words, max_words, max_chars)
+    for chunk_number, indices in enumerate(word_chunks):
+        chunk = [relevant_words[index] for index in indices]
+        # The line stays a moment after its last word, but never over the next line.
+        chunk_end = float(chunk[-1]["end"]) + CAPTION_HOLD_SECONDS
+        if chunk_number + 1 < len(word_chunks):
+            chunk_end = min(chunk_end, float(relevant_words[word_chunks[chunk_number + 1][0]]["start"]))
+        chunk_end = max(chunk_end, float(chunk[-1]["end"]))
 
         if animation == "karaoke":
             for local_i, word in enumerate(chunk):

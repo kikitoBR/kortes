@@ -274,11 +274,57 @@ def transcribe_with_whisper(
     if on_progress:
         _install_whisper_progress_bar()
     _whisper_progress.callback = on_progress
+    options: Dict[str, Any] = {
+        "word_timestamps": True,
+        "language": whisper_language,
+        # Each window on its own: carrying the previous text over is what makes
+        # Whisper loop a phrase or keep a wrong language for minutes.
+        "condition_on_previous_text": False,
+        # Skip what it "hears" in long silences (credits, "obrigado por assistir").
+        "hallucination_silence_threshold": 2.0,
+    }
+    if whisper_language == "pt":
+        # A punctuated Brazilian sentence: captions break on its full stops.
+        options["initial_prompt"] = "Transcrição em português do Brasil, com pontuação: vírgulas, pontos e interrogações."
     try:
         with _whisper_lock:
-            return model.transcribe(str(audio_path), word_timestamps=True, language=whisper_language)
+            result = model.transcribe(str(audio_path), **options)
     finally:
         _whisper_progress.callback = None
+    return drop_whisper_hallucinations(result)
+
+
+# Lines Whisper writes on silence or music, learned from subtitled videos.
+_HALLUCINATION_PATTERNS = re.compile(
+    r"amara\.org|legendas pela comunidade|legendado por|legendas por|tradução e legendas|"
+    r"subtítulos (?:realizados )?por|subtitles by|transcrição por|www\.|\.com\b",
+    re.IGNORECASE,
+)
+
+
+def drop_whisper_hallucinations(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove the segments Whisper made up: subtitle credits, silence it was
+    unsure of, and phrases looping over and over."""
+    segments = result.get("segments") or []
+    kept = []
+    for segment in segments:
+        text = str(segment.get("text") or "").strip()
+        if not text or _HALLUCINATION_PATTERNS.search(text):
+            continue
+        no_speech = float(segment.get("no_speech_prob") or 0.0)
+        logprob = float(segment.get("avg_logprob") or 0.0)
+        if no_speech > 0.6 and logprob < -1.0:
+            continue
+        words = re.findall(r"\w+", text.lower())
+        if len(words) >= 9 and len(set(words)) <= len(words) / 3:
+            continue  # "não não não não..." / one phrase repeated
+        if kept and str(kept[-1].get("text") or "").strip().lower() == text.lower() and len(words) > 2:
+            continue  # the same line twice in a row
+        kept.append(segment)
+    if len(kept) != len(segments):
+        logger.info("Dropped %d made-up Whisper segment(s)", len(segments) - len(kept))
+        result = {**result, "segments": kept, "text": " ".join(str(s.get("text") or "").strip() for s in kept)}
+    return result
 
 
 def _whisper_result_to_transcript_data(whisper_result: Dict[str, Any]) -> Dict[str, Any]:

@@ -205,6 +205,12 @@ class Config:
             # The license is the AI key: model "kortes" on the license server.
             self.llm = self._get_runtime_setting("LLM") or "openai:kortes"
             self.openai_base_url = self.openai_base_url or self.license_server_url
+            # Kortes is Brazilian: transcribe in Portuguese unless told otherwise
+            # (TRANSCRIPTION_LANGUAGE=auto detects). Auto-detect on a live's 20 s
+            # pieces, game noise or music often picked another language and the
+            # captions came out garbled; titles and texts follow the same language.
+            if os.getenv("TRANSCRIPTION_LANGUAGE") is None:
+                self.transcription_language = "pt"
         self.monetization_enabled = not self.self_host
         self.backend_auth_secret = self._get_optional_env("BACKEND_AUTH_SECRET")
         self.allow_unsigned_backend_auth = self._get_bool_env(

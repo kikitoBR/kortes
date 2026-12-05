@@ -176,6 +176,9 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   than a provider. Its refusals (`code` in the OpenAI-shaped error) are not retried: `quota_exceeded` shows a
   neutral "IA indisponível, fale com o suporte" (customers never see the quota), blocked/expired/device-limit
   licenses show the server's message (`ai._license_refusal`). The license card shows no usage.
+- Desktop transcribes in Portuguese (`TRANSCRIPTION_LANGUAGE` defaults to `pt`; `auto` detects). Whisper runs one
+  transcription at a time (`_whisper_lock`), without carrying text between windows, with a pt-BR punctuated prompt,
+  and `drop_whisper_hallucinations` removes subtitle credits, unsure silence and looping lines.
 - Local Whisper reports its progress ("Gerando a transcrição... 42%"): a tqdm bar of ours inside `whisper.transcribe`
   hands the share done to the transcribing thread's callback (`media/transcription._install_whisper_progress_bar`).
 - Loading states use the animated Kortes scissors (`components/kortes-loader.tsx`, CSS `.kortes-loader` in
@@ -376,6 +379,14 @@ Personalized analyses skip the shared `processing_cache` analysis entry.
 ### Modifying AI clip selection
 
 Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria, `TranscriptSegment` defines the output model, `get_most_relevant_parts_by_transcript()` runs analysis with validation.
+
+### Clip choice and captions
+
+- `ai.CONTENT_PLAYBOOKS` (per kind of video: gameplay/live, podcast, interview, react, class, talk, story; the
+  cold-viewer and "so what" tests) is shared by the analysis, rerank, review and live prompts.
+- `_pull_start_for_context` moves a clip that opens mid-thought ("aí ele...", "então", "mas") back up to 15 s.
+- Captions (`media/captions.py`): `clean_caption_words` fixes word timings, `caption_chunks` breaks lines at pauses
+  (0.6 s), sentence ends and the frame width (lines never wrap), and a line stays 0.3 s at most past its last word.
 
 ### Video processing constraints
 

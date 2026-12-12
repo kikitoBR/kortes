@@ -238,6 +238,7 @@ class QueuedClipRenderMixin:
                     hook_intro=settings.get("hook_intro"),
                     voice_energy=plan.get("voice_energy"),
                     show=show,
+                    clip_duration=settings.get("clip_duration"),
                 )
             message = f"Criando o clipe {index + 1} de {total}..."
             if failed:

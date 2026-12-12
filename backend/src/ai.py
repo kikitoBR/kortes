@@ -95,7 +95,7 @@ def get_clip_duration_profile(clip_duration: Optional[str] = None) -> dict[str, 
     return CLIP_DURATION_PROFILES.get(norm, CLIP_DURATION_PROFILES["auto"])
 
 
-TRANSCRIPT_ANALYSIS_CACHE_VERSION = "windowed-rerank-v8-energy"
+TRANSCRIPT_ANALYSIS_CACHE_VERSION = "windowed-rerank-v9-duration"
 TRANSCRIPT_ANALYSIS_MAX_ATTEMPTS = 3
 TRANSCRIPT_ANALYSIS_TIMEOUT_SECONDS = 600
 # Long transcripts are analysed in overlapping windows so every part of the
@@ -418,7 +418,7 @@ OUTPUT CONTRACT:
 - Each item in "most_relevant_segments" must include: "start_time", "end_time", "text", "relevance_score", "reasoning", "virality", and "hook_title".
 - Do not use "segment" as an output field. Use "text".
 - "virality" must include: "hook_score", "engagement_score", "value_score", "shareability_score", "total_score", "hook_type", and "virality_reasoning".
-- Every returned segment must be 15-60 seconds long. Prefer 25-50 seconds.
+- Every returned segment must fit the DURATION TARGET given in the task. It is the creator's choice and overrides every other length mentioned here.
 
 CORE OBJECTIVES:
 1. Identify segments that would be compelling on social media platforms
@@ -521,12 +521,11 @@ Identify 2-4 moments in each segment where B-roll footage could enhance the vide
 - Use simple, searchable keywords (e.g., "coffee shop", "laptop coding", "money stack")
 
 TIMING GUIDELINES:
-- Target 25-50 seconds for most clips
-- Use 15-24 seconds only when the moment is exceptionally dense, self-contained, and complete
-- CRITICAL: start_time MUST be different from end_time (minimum 15 seconds apart)
+- The task gives the DURATION TARGET (for example 20-30 s, 30-60 s or 60-120 s): every clip must fall inside it
+- For long targets, build the clip from the setup through the payoff and what comes right after; never return a short moment and hope it gets stretched
+- CRITICAL: start_time MUST be different from end_time
 - Focus on natural content boundaries rather than arbitrary time limits
 - Include enough context for the segment to be understandable
-- Prefer roughly 30-50 seconds when possible
 - Start at the hook or the minimum setup needed to make the hook land, and end after the payoff
 - If a highlight is only one good line, expand to include the surrounding setup and payoff rather than returning a tiny fragment
 - Stop expanding when the topic drifts, the speaker repeats the same point, or the clip loses momentum
@@ -535,8 +534,7 @@ TIMESTAMP REQUIREMENTS - EXTREMELY IMPORTANT:
 - Use EXACT timestamps as they appear in the transcript
 - Never modify timestamp format (keep MM:SS structure)
 - start_time MUST be LESS THAN end_time (start_time < end_time)
-- MINIMUM segment duration: 15 seconds (end_time - start_time >= 15 seconds)
-- IDEAL segment duration: 25-50 seconds
+- Segment duration (end_time - start_time) must fall inside the task's DURATION TARGET
 - Look at transcript ranges like [02:25 - 02:35] and use different start/end times
 - NEVER use the same timestamp for both start_time and end_time
 - Example: start_time: "02:25", end_time: "02:35" (NOT "02:25" and "02:25")
@@ -932,6 +930,7 @@ Follow this workflow:
 
 Selection target:
 - Choose {segment_target} segments total.
+DURATION TARGET (the creator chose it; it overrides any other length in your instructions):
 {profile["selection_lines"]}
 - Skip weak standalone picks: intros, sponsor reads, CTAs, contextless quotes, repeated points, vague setup, and answer fragments that require prior context.
 - Before returning a segment, ask whether a viewer would understand and care without seeing the rest of the source video.

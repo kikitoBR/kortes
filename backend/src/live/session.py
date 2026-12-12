@@ -48,6 +48,8 @@ LOOKBACK_SECONDS = 90  # a moment may have started before the previous look
 PEAK_REACTION_SECONDS = 45  # after a strong peak, look once the reaction is in
 MIN_LOOK_GAP_SECONDS = 40
 FINISHED_MARGIN_SECONDS = 8
+# How much earlier a moment shorter than the chosen length may start to reach it.
+SHORT_MOMENT_EXTEND_SECONDS = 30
 ARCHIVE_BEFORE_SECONDS = 20  # room for the review and "começa antes"
 ARCHIVE_AFTER_SECONDS = 10
 PTS_WRAP_SECONDS = 2**33 / 90000  # MPEG-TS timestamps roll over after ~26.5 h
@@ -140,6 +142,10 @@ def filter_moments(
             continue
         if moment.score < min_score or end > finished_before or end <= newer_than:
             continue
+        if end - start < min_seconds and min_seconds - (end - start) <= SHORT_MOMENT_EXTEND_SECONDS:
+            # A bit short for the creator's length ("Longo" starts at 50 s): take
+            # the minutes before it in, which is the context the moment needs.
+            start = max(0, end - min_seconds)
         if not min_seconds <= end - start <= max_seconds:
             continue
         candidate = {"start": float(start), "end": float(end), "moment": moment}
@@ -154,10 +160,18 @@ def filter_moments(
 
 
 def build_live_prompt(
-    title: str, transcript: str, now: float, newer_than: float, already: List[str]
+    title: str,
+    transcript: str,
+    now: float,
+    newer_than: float,
+    already: List[str],
+    min_seconds: float = 15,
+    max_seconds: float = 135,
 ) -> str:
     lines = [
         f"LIVE: {title}. Times count from the start of the recording; recorded and heard up to {label(now)}.",
+        f"CLIP LENGTH (the creator's choice): every clip lasts {int(min_seconds)}-{int(max_seconds)} seconds. "
+        "Start early enough to show what led to the moment and end after the reaction.",
     ]
     if already:
         lines.append("ALREADY CLIPPED (never repeat): " + "; ".join(already))
@@ -415,7 +429,10 @@ class LiveSession:
             if c["end"] > since
         ]
         try:
-            found = await self.hooks.find_moments(build_live_prompt(self.title, transcript, now, newer_than, already))
+            found = await self.hooks.find_moments(build_live_prompt(
+                self.title, transcript, now, newer_than, already,
+                min_seconds=self.min_clip_seconds, max_seconds=self.max_clip_seconds,
+            ))
         except Exception as exc:
             logger.warning("Live %s: the AI could not read the last minutes: %s", self.task_id, type(exc).__name__)
             return

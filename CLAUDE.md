@@ -384,6 +384,10 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
 
 - `ai.CONTENT_PLAYBOOKS` (per kind of video: gameplay/live, podcast, interview, react, class, talk, story; the
   cold-viewer and "so what" tests) is shared by the analysis, rerank, review and live prompts.
+- The chosen clip length (`clip_duration` short/medium/long/auto, `CLIP_DURATION_PROFILES`) is the only length the
+  analysis prompt names ("DURATION TARGET"); the review never trims under its minimum (`apply_review(min_seconds=)`),
+  the live prompt states it and a live moment up to 30 s short starts earlier to reach it, and the no-pick fallback
+  uses its `ideal_min`.
 - `_pull_start_for_context` moves a clip that opens mid-thought ("aí ele...", "então", "mas") back up to 15 s.
 - Captions (`media/captions.py`): `clean_caption_words` fixes word timings, `caption_chunks` breaks lines at pauses
   (0.6 s), sentence ends and the frame width (lines never wrap), and a line stays 0.3 s at most past its last word.

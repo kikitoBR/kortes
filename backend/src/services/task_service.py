@@ -262,6 +262,7 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
         hook_intro: Optional[bool],
         voice_energy: Optional[List[float]] = None,
         show: Optional[Any] = None,
+        clip_duration: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], Optional[str]]:
         """One AI review of the chosen moment, before it is rendered.
 
@@ -290,7 +291,12 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
         logger.info(
             "Clip %d review: score %d, problems %s", index + 1, review.score, review.problems
         )
-        outcome = apply_review(segment, review, teaser_available=teaser_available)
+        from ..ai import get_clip_duration_profile
+
+        outcome = apply_review(
+            segment, review, teaser_available=teaser_available,
+            min_seconds=get_clip_duration_profile(clip_duration)["min_accepted"],
+        )
         if show is not None:
             # The page's Revisor says what it found.
             await show.clip(review={
@@ -669,6 +675,7 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
                         "cleanup_settings": normalized_cleanup_settings,
                         "webcam_region": webcam_region,
                         "hook_intro": hook_intro,
+                        "clip_duration": clip_duration,
                         "title_overlay": title_overlay,
                         "title_style": title_style,
                     },
@@ -736,6 +743,7 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
                         hook_intro=hook_intro,
                         voice_energy=result.get("voice_energy"),
                         show=show,
+                        clip_duration=clip_duration,
                     )
                     await check_cancelled()
                 await update_progress(

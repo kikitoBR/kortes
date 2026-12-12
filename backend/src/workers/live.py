@@ -112,6 +112,7 @@ class ProductionLiveHooks:
             segment, note = await TaskService(db=None)._review_segment(
                 timing, segment, index,
                 hook_intro=self.options.hook_intro, voice_energy=voice_energy, show=self.show,
+                clip_duration=self.options.clip_duration,
             )
         info = await VideoService.create_single_clip(
             timing, segment, index, output_dir, *render_options,

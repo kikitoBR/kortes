@@ -42,7 +42,7 @@ from ..clip_source_map import (
     save_clip_source_ranges,
     source_range_bounds,
 )
-from ..ai import get_most_relevant_parts_by_transcript
+from ..ai import get_clip_duration_profile, get_most_relevant_parts_by_transcript
 from ..config import get_config
 from ..media.transcription import update_transcript_cache
 from ..media.voice_energy import energy_zscores, measure_voice_energy
@@ -789,11 +789,17 @@ class VideoService:
                 logger.warning(
                     "AI analysis selected no segments; using fallback clip window"
                 )
+                # The creator's chosen length when there is one ("Longo": 60 s).
+                fallback_seconds = (
+                    get_clip_duration_profile(clip_duration)["ideal_min"]
+                    if clip_duration in {"short", "medium", "long"}
+                    else runtime_config.clip_duration
+                )
                 segments_json = [
                     VideoService._build_fallback_segment(
                         file_duration,
                         transcript,
-                        runtime_config.clip_duration,
+                        fallback_seconds,
                     )
                 ]
 

@@ -122,9 +122,16 @@ def build_review_prompt(
 
 
 def apply_review(
-    segment: Dict[str, Any], review: ClipReview, *, teaser_available: bool
+    segment: Dict[str, Any],
+    review: ClipReview,
+    *,
+    teaser_available: bool,
+    min_seconds: float = MIN_CLIP_SECONDS,
 ) -> Optional[Tuple[Dict[str, Any], List[str]]]:
-    """The segment with the reviewer's fixes, bounded; None when nothing changes."""
+    """The segment with the reviewer's fixes, bounded; None when nothing changes.
+
+    ``min_seconds`` is the shortest clip the creator's duration choice allows: a
+    "dead start" trim that would go under it is not made."""
     problems = set(review.problems)
     if not problems:
         return None
@@ -144,7 +151,12 @@ def apply_review(
     if proposed is not None and "cut_ending" in problems and end + 1 <= proposed <= end + MAX_EXTEND_END_SECONDS + 0.5:
         new_end = proposed
         changes.append(f"termina {new_end - end:.0f} s depois para a reação caber")
-    if new_end - new_start < MIN_CLIP_SECONDS:
+    shortest = max(MIN_CLIP_SECONDS, float(min_seconds or 0))
+    if new_end - new_start < shortest and new_start > start:
+        # Keep the chosen length: drop the trim, keep any later ending.
+        new_start = start
+        changes = [change for change in changes if not change.startswith("cortei")]
+    if new_end - new_start < min(shortest, end - start):
         new_start, new_end, changes = start, end, []
 
     fixed = dict(segment)

@@ -28,14 +28,14 @@ def test_the_review_does_not_trim_a_long_clip_under_its_minimum():
 
 def test_a_live_moment_a_bit_short_takes_the_context_before_it():
     moments = [
-        LiveMoment(start_time="05:00", end_time="05:30", score=8, reason=""),  # 30 s: 20 s short of 50
+        LiveMoment(start_time="05:00", end_time="05:30", score=8, reason=""),  # 30 s: 30 s short of 60
         LiveMoment(start_time="08:00", end_time="08:10", score=8, reason=""),  # 10 s: too short to stretch
     ]
     taken = filter_moments(
         moments, [], min_score=6, finished_before=900, newer_than=0,
         min_seconds=LONG["min_accepted"], max_seconds=LONG["max_accepted"],
     )
-    assert [(t["start"], t["end"]) for t in taken] == [(280.0, 330.0)]
+    assert [(t["start"], t["end"]) for t in taken] == [(270.0, 330.0)]
 
 
 def test_the_live_ai_is_told_the_clip_length():

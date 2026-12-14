@@ -1,5 +1,6 @@
 """Timeline helpers for the video pipeline."""
 
+import logging
 from typing import Any
 from ..clip_cleanup import DEFAULT_PAUSE_THRESHOLD_MS, default_filtered_words
 from typing import Dict
@@ -10,6 +11,9 @@ from typing import Tuple
 from ..clip_cleanup import clip_cleanup_enabled
 from ..clip_source_map import normalize_source_ranges
 import re
+
+logger = logging.getLogger(__name__)
+
 from .common import (
     CLIP_END_PADDING_SECONDS,
     CLIP_END_SENTENCE_EXTENSION_SECONDS,
@@ -829,6 +833,91 @@ def build_clip_keep_ranges(
         return [(clip_start, clip_end)]
 
     return keep_ranges
+
+
+MIN_DURATION_MARGIN_SECONDS = 0.5
+
+
+def _append_ranges(
+    ranges: List[Tuple[float, float]], extra: List[Tuple[float, float]]
+) -> List[Tuple[float, float]]:
+    """Join two ordered range lists, merging the pieces that touch."""
+    joined = list(ranges)
+    for start, end in extra:
+        if joined and start - joined[-1][1] <= 0.01:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], end))
+        else:
+            joined.append((start, end))
+    return joined
+
+
+def extend_keep_ranges_to_min_duration(
+    video_path: Path,
+    keep_ranges: List[Tuple[float, float]],
+    min_seconds: float,
+    cleanup_settings: Optional[Dict[str, Any]] = None,
+    window: Optional[Tuple[float, float]] = None,
+) -> List[Tuple[float, float]]:
+    """Make a clip last at least ``min_seconds`` once cut (YouTube only pays 60 s+).
+
+    Pause cleanup, sentence snapping and the review can leave a "Longo" clip at
+    58 s. The missing time is taken after the end (cleaned the same way), then
+    the end goes on to the close of that sentence; at the end of the source (or
+    of a live's window) it is taken before the start instead.
+    """
+    ranges = normalize_source_ranges(keep_ranges)
+    if not ranges or not min_seconds or min_seconds <= 0:
+        return ranges
+
+    def total(items: List[Tuple[float, float]]) -> float:
+        return sum(end - start for start, end in items)
+
+    if total(ranges) >= min_seconds:
+        return ranges
+
+    try:
+        source_duration = ffprobe_duration(video_path)
+    except Exception:
+        source_duration = None
+    lower = max(0.0, window[0]) if window else 0.0
+    upper = source_duration
+    if window:
+        upper = window[1] if upper is None else min(upper, window[1])
+
+    target = float(min_seconds) + MIN_DURATION_MARGIN_SECONDS
+    for _ in range(6):
+        missing = target - total(ranges)
+        if missing <= 0:
+            break
+        last_end = ranges[-1][1]
+        new_end = last_end + missing
+        if upper is not None:
+            new_end = min(new_end, upper)
+        if new_end - last_end > 0.05:
+            extra = build_clip_keep_ranges(video_path, last_end, new_end, cleanup_settings)
+            # A cleaned stretch of pure silence keeps almost nothing: take it raw.
+            if total(extra) < 0.05:
+                extra = [(last_end, new_end)]
+            ranges = _append_ranges(ranges, extra)
+            continue
+        first_start = ranges[0][0]
+        new_start = max(lower, first_start - missing)
+        if first_start - new_start <= 0.05:
+            break
+        extra = build_clip_keep_ranges(video_path, new_start, first_start, cleanup_settings)
+        if total(extra) < 0.05:
+            extra = [(new_start, first_start)]
+        ranges = _append_ranges(extra, ranges)
+
+    extended = extend_keep_ranges_to_sentence_boundary(video_path, ranges)
+    if upper is not None and extended:
+        last_start, last_end = extended[-1]
+        extended[-1] = (last_start, min(last_end, upper))
+    if total(extended) < min_seconds:
+        logger.warning(
+            "Clip stays at %.1fs: no more source to reach %.0fs", total(extended), min_seconds
+        )
+    return extended
 
 
 def build_keep_ranges_from_source_ranges(

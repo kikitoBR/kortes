@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..ai import clip_min_seconds
 from ..repositories.edit_transaction import TaskCancelled
 from ..utils.async_helpers import run_in_thread
 from ..workers.job_queue import DuplicateJobError, JobQueue
@@ -267,6 +268,7 @@ class QueuedClipRenderMixin:
                     else None
                 ),
                 show=show,
+                min_seconds=clip_min_seconds(settings.get("clip_duration")),
             )
             if clip_info is None:
                 logger.warning("Task %s: clip %d of %d failed and was skipped", task_id, index + 1, total)

@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from arq import Retry
 from arq.worker import func
 
+from ..ai import clip_min_seconds
 from ..config import Config, env_or_default, get_config
 from ..observability import configure_logging, set_trace_id
 from ..utils.async_helpers import run_in_thread
@@ -119,6 +120,7 @@ class ProductionLiveHooks:
             webcam_region=webcam_region, hook_intro=self.options.hook_intro, clip_source=clip_source,
             show=self.show, watermark=self.options.watermark, title_overlay=self.options.title_overlay,
             title_style=self.options.title_style,
+            min_seconds=clip_min_seconds(self.options.clip_duration),
         )
         add_review_note(info, note)
         return info

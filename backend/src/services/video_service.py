@@ -37,6 +37,7 @@ from ..video_utils import (
     seconds_to_mmss,
     get_transcript_text_in_range,
 )
+from ..media.timeline import extend_keep_ranges_to_min_duration
 from ..clip_source_map import (
     normalize_source_ranges,
     save_clip_source_ranges,
@@ -330,8 +331,12 @@ class VideoService:
         watermark: bool = False,
         title_overlay: bool = True,
         title_style: Optional[Dict[str, Any]] = None,
+        min_seconds: float = 0.0,
     ) -> Optional[Dict[str, Any]]:
         """Render a single clip in the thread pool and return clip_info dict, or None on failure.
+
+        ``min_seconds``: the shortest an AI-chosen clip may come out once cut
+        (``clip_min_seconds``); edited clips (given ranges) keep their length.
 
         ``watermark``: Kortes Desktop's free plan burns the Kortes mark into the clip
         (a clip without it is never handed out on that plan).
@@ -395,6 +400,13 @@ class VideoService:
                     if min(b, window[1]) - max(a, window[0]) > 0.05
                 ]
             clip_text = segment.get("text", "")
+            if min_seconds and not provided_keep_ranges and not source_ranges:
+                # The creator's length is a floor ("Longo" = 60 s+, YouTube only pays from 60 s):
+                # what cleanup, snapping and the review took off comes back after the end.
+                keep_ranges = await run_in_thread(
+                    extend_keep_ranges_to_min_duration,
+                    video_path, keep_ranges, min_seconds, cleanup_settings, window,
+                )
             if not provided_keep_ranges and not source_ranges:
                 keep_ranges = apply_segment_hook_teaser(
                     video_path, keep_ranges, segment,

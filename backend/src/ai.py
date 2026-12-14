@@ -66,14 +66,18 @@ CLIP_DURATION_PROFILES = {
         ),
     },
     "long": {
-        "min_accepted": 50,
-        "ideal_min": 60,
+        # YouTube only pays for Shorts of 60 s+: "Longo" never comes out shorter.
+        "min_accepted": 60,
+        "floor": 60,
+        "ideal_min": 65,
         "ideal_max": 120,
         "max_accepted": 135,
         "selection_lines": (
             "- Target duration: STRICTLY 60-120 seconds / 1-2 minutes (in-depth, complete stories, detailed explanations).\n"
+            "- HARD MINIMUM: every clip lasts at least 62 seconds (end_time - start_time >= 62). A 55-59 second clip is useless "
+            "to the creator (it cannot be monetized): start earlier with the setup or end later with the reaction instead.\n"
             "- Select rich, complete discussions with full context, narrative arc, and clear conclusion.\n"
-            "- Do not return clips shorter than 50 seconds or longer than 135 seconds."
+            "- Do not return clips longer than 135 seconds."
         ),
     },
     "auto": {
@@ -95,7 +99,12 @@ def get_clip_duration_profile(clip_duration: Optional[str] = None) -> dict[str, 
     return CLIP_DURATION_PROFILES.get(norm, CLIP_DURATION_PROFILES["auto"])
 
 
-TRANSCRIPT_ANALYSIS_CACHE_VERSION = "windowed-rerank-v9-duration"
+def clip_min_seconds(clip_duration: Optional[str] = None) -> float:
+    """The shortest a rendered clip of this length choice may be (0: no floor)."""
+    return float(get_clip_duration_profile(clip_duration).get("floor") or 0)
+
+
+TRANSCRIPT_ANALYSIS_CACHE_VERSION = "windowed-rerank-v10-min60"
 TRANSCRIPT_ANALYSIS_MAX_ATTEMPTS = 3
 TRANSCRIPT_ANALYSIS_TIMEOUT_SECONDS = 600
 # Long transcripts are analysed in overlapping windows so every part of the

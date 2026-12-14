@@ -32,7 +32,7 @@ from .task_completion_email_service import (
 from ..config import Config, get_config
 from ..youtube_utils import cleanup_downloaded_files, extract_video_id
 from ..clip_cleanup import normalize_clip_cleanup_settings
-from ..ai import TRANSCRIPT_ANALYSIS_CACHE_VERSION, review_clip
+from ..ai import TRANSCRIPT_ANALYSIS_CACHE_VERSION, clip_min_seconds, review_clip
 from ..clip_review import apply_review, build_review_prompt
 from ..media.voice_energy import energy_zscores, measure_voice_energy
 from ..clip_source_map import load_clip_caption_settings
@@ -771,6 +771,7 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
                     watermark=free_plan,
                     title_overlay=title_overlay,
                     title_style=title_style,
+                    min_seconds=clip_min_seconds(clip_duration),
                 )
                 pending_clip_path = Path(clip_info["path"]) if clip_info else None
                 await check_cancelled()

@@ -387,7 +387,10 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
 - The chosen clip length (`clip_duration` short/medium/long/auto, `CLIP_DURATION_PROFILES`) is the only length the
   analysis prompt names ("DURATION TARGET"); the review never trims under its minimum (`apply_review(min_seconds=)`),
   the live prompt states it and a live moment up to 30 s short starts earlier to reach it, and the no-pick fallback
-  uses its `ideal_min`.
+  uses its `ideal_min`. "Longo" has a hard floor of 60 s (YouTube only monetizes 60 s+; profile `floor`,
+  `ai.clip_min_seconds`): the AI is asked for 62 s+, and the render (`create_single_clip(min_seconds=)` →
+  `timeline.extend_keep_ranges_to_min_duration`) gives back what pause cleanup, snapping or the review took, after
+  the end (or before the start at the end of the source / a live's window). Clips with given ranges (edits) keep theirs.
 - `_pull_start_for_context` moves a clip that opens mid-thought ("aí ele...", "então", "mas") back up to 15 s.
 - Captions (`media/captions.py`): `clean_caption_words` fixes word timings, `caption_chunks` breaks lines at pauses
   (0.6 s), sentence ends and the frame width (lines never wrap), and a line stays 0.3 s at most past its last word.

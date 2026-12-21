@@ -12,7 +12,7 @@ import { Scissors } from "./brand";
 
 const TITLE = "Kortes · Corte a live enquanto ela acontece";
 const DESCRIPTION =
-  "Cole o link da live da Twitch, Kick ou YouTube. A IA do Kortes acha os momentos virais e entrega o corte vertical com legenda e título em minutos. IA inclusa, sem créditos.";
+  "Cole o link da live da Twitch, Kick ou YouTube, ou agende o canal: a IA do Kortes começa a cortar sozinha quando a live abre e entrega o corte vertical com legenda e título em minutos. IA inclusa, sem créditos.";
 
 // The share image comes from opengraph-image.jpg / twitter-image.jpg next to this file.
 export const metadata: Metadata = {
@@ -33,6 +33,9 @@ const ICONS: Record<string, React.ReactNode> = {
   text: <path d="M4 7V5h16v2M9 19h6M12 5v14" />,
   spark: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" />,
   live: <><circle cx="12" cy="12" r="2.5" /><path d="M7.8 7.8a6 6 0 0 0 0 8.4m8.4 0a6 6 0 0 0 0-8.4M4.9 4.9a10 10 0 0 0 0 14.2m14.2 0a10 10 0 0 0 0-14.2" /></>,
+  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+  folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
+  image: <><rect x="3" y="3" width="18" height="18" rx="2.5" /><circle cx="9" cy="9" r="2" /><path d="M21 15l-5-5L5 21" /></>,
   pc: <><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>,
 };
 function Icon({ name }: { name: keyof typeof ICONS }) {
@@ -54,6 +57,8 @@ const FAQ = [
   { q: "Comprei. Como entro no Kortes?", a: "Abra o Kortes e entre com o mesmo e-mail da compra. No primeiro acesso você cria a sua senha." },
   { q: "Posso usar em mais de um computador?", a: "Cada conta funciona em um computador. Se trocar de PC, fale com o suporte pelo botão de mensagens do app." },
   { q: "Preciso pagar uma assinatura de IA à parte?", a: "Não. A IA que escolhe e revisa os cortes já vem incluída no Kortes, no plano grátis e no Pro: sem créditos e sem cobrança extra." },
+  { q: "Dá para deixar uma live agendada?", a: "Sim. Em Lives agendadas você cola o link do canal (Twitch, Kick ou YouTube) e, se quiser, escolhe um horário. O Kortes confere a cada minuto e, quando o canal entra ao vivo, começa a cortar sozinho e te avisa. O computador precisa estar ligado e o Kortes aberto, pode ser minimizado. Ele também pode abrir junto com o Windows." },
+  { q: "Os cortes longos monetizam no YouTube?", a: "Você escolhe a duração: curto, médio, longo ou automático. No longo, nenhum corte fica abaixo de 60 segundos, o mínimo que o YouTube monetiza." },
   { q: "Em quais plataformas funciona?", a: "Lives da Twitch, da Kick e do YouTube enquanto estão no ar, e vídeos do YouTube ou arquivos seus de até 10 horas." },
   { q: "Roda em qual sistema?", a: "Windows 10 e 11 (64 bits). O Kortes é um programa: os vídeos são processados no seu computador." },
   { q: "E a transcrição das legendas?", a: "Usa a sua chave da AssemblyAI, se você tiver uma, ou o Whisper direto no seu PC, sem custo." },
@@ -96,7 +101,7 @@ export default async function Home() {
         <a href="#" className="lp-logo"><Scissors /> Kortes</a>
         <nav>
           <a href="#ao-vivo">Ao vivo</a>
-          <a href="#como-funciona">Como funciona</a>
+          <a href="#agendar">Agendar</a>
           <a href="#recursos">Recursos</a>
           <a href="#planos">Planos</a>
           <a href="#perguntas">Perguntas</a>
@@ -124,6 +129,31 @@ export default async function Home() {
         </div>
       </section>
 
+      <section id="agendar" className="lp-section">
+        <p className="lp-eyebrow">Lives agendadas</p>
+        <h2 className="lp-h2">Agende o canal. <span>O Kortes começa sozinho.</span></h2>
+        <p className="lp-lead">Cole o link do canal do streamer e deixe o Kortes de olho. Quando a live abrir, ele começa a cortar na hora e te avisa, mesmo que você não esteja na frente do PC.</p>
+        <div className="lp-sched lp-glass" aria-hidden>
+          <div className="lp-sched-row is-live">
+            <div><b>canaldogame</b><span className="lp-sched-tag">Twitch</span><p>das 18h às 2h</p></div>
+            <span className="lp-sched-state"><span className="lp-live-dot" /> Ao vivo: cortando agora</span>
+          </div>
+          <div className="lp-sched-row">
+            <div><b>@seucanal</b><span className="lp-sched-tag">YouTube</span><p>o dia todo</p></div>
+            <span className="lp-sched-state">Esperando a live · conferido agora</span>
+          </div>
+          <div className="lp-sched-row">
+            <div><b>streamer</b><span className="lp-sched-tag">Kick</span><p>das 20h às 23h</p></div>
+            <span className="lp-sched-state">Fora do horário</span>
+          </div>
+        </div>
+        <ul className="lp-pills">
+          <li className="lp-glass">⏱ Confere a cada minuto</li>
+          <li className="lp-glass">🔔 Aviso no Windows</li>
+          <li className="lp-glass">⏻ Abre junto com o Windows</li>
+        </ul>
+      </section>
+
       <section id="como-funciona" className="lp-section">
         <p className="lp-eyebrow">Como funciona</p>
         <h2 className="lp-h2">Três passos. <span>Um deles é seu.</span></h2>
@@ -144,7 +174,7 @@ export default async function Home() {
         <div className="lp-bento">
           <article className="lp-glass lp-tile lp-tile-wide lp-reveal">
             <Icon name="frame" /><h3>Enquadramento automático</h3>
-            <p>Acha a webcam do streamer e monta o 9:16: rosto em cima, jogo embaixo, centralizado.</p>
+            <p>Acha a webcam do streamer e monta o 9:16: rosto em cima e jogo embaixo, jogo em cima, ou a câmera flutuando sobre o jogo. Sem webcam, centraliza no rosto.</p>
             <div className="lp-frame-demo" aria-hidden>
               <div className="lp-fd-src"><i className="lp-fd-cam" /><i className="lp-fd-game" /></div>
               <span className="lp-fd-arrow">→</span>
@@ -169,8 +199,20 @@ export default async function Home() {
             <p>Lives no ar e vídeos de até 10 horas.</p>
           </article>
           <article className="lp-glass lp-tile lp-reveal">
-            <Icon name="pc" /><h3>No seu computador</h3>
-            <p>Um programa para Windows que se atualiza sozinho.</p>
+            <Icon name="check" /><h3>Revisado antes de sair</h3>
+            <p>A IA revisa cada corte: troca gancho fraco, volta quando falta contexto e não deixa o final cortado.</p>
+          </article>
+          <article className="lp-glass lp-tile lp-reveal">
+            <Icon name="clock" /><h3>Duração que monetiza</h3>
+            <p>Curto, médio ou longo. No longo, nenhum corte fica abaixo de 60 s.</p>
+          </article>
+          <article className="lp-glass lp-tile lp-reveal">
+            <Icon name="image" /><h3>Capa e texto do post</h3>
+            <p>Capa pronta e legenda para TikTok, Instagram e YouTube.</p>
+          </article>
+          <article className="lp-glass lp-tile lp-reveal">
+            <Icon name="folder" /><h3>Direto na sua pasta</h3>
+            <p>Roda no seu Windows, guarda cada corte numa pasta e avisa quando fica pronto.</p>
           </article>
         </div>
       </section>
@@ -224,6 +266,7 @@ export default async function Home() {
         </div>
         <nav aria-label="Rodapé">
           <a href="#ao-vivo">Ao vivo</a>
+          <a href="#agendar">Agendar</a>
           <a href="#como-funciona">Como funciona</a>
           <a href="#recursos">Recursos</a>
           <a href="#planos">Planos</a>

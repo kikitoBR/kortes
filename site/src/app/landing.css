@@ -279,3 +279,16 @@
   .lp-bg i, .lp-live-dot, .lp-fd-cam, .lp-fd-game, .lp-type-demo::after { animation: none !important; }
   .lp-reveal { animation: none !important; }
 }
+
+/* Lives agendadas: a mock of the app's list */
+.lp-sched { margin-top: 36px; padding: 10px clamp(14px, 2.4vw, 28px); }
+.lp-sched-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; border-top: 1px solid rgba(120, 45, 10, 0.1); }
+.lp-sched-row:first-child { border-top: 0; }
+.lp-sched-row b { font-size: 17px; }
+.lp-sched-row p { margin: 2px 0 0; font-size: 14px; color: var(--muted); }
+.lp-sched-tag { margin-left: 8px; padding: 2px 8px; border-radius: 99px; background: var(--soft); color: #9a3412; font-size: 12px; font-weight: 600; }
+.lp-sched-state { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); text-align: right; }
+.lp-sched-row.is-live .lp-sched-state { color: #c81e1e; font-weight: 600; }
+@media (max-width: 560px) { .lp-sched-row { flex-direction: column; align-items: flex-start; gap: 6px; } .lp-sched-state { text-align: left; } }
+.lp-sched + .lp-pills { margin-top: 22px; }
+.lp-sched + .lp-pills li { padding: 12px 20px; font-size: 16px; font-weight: 600; }

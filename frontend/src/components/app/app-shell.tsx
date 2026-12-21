@@ -5,7 +5,7 @@ import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowRight, Bot, ChartColumn, CornerDownLeft, Film, LogOut, Plus, Search, Settings, Share2, Shield, Sparkles,
+  ArrowRight, Bot, CalendarClock, ChartColumn, CornerDownLeft, Film, LogOut, Plus, Search, Settings, Share2, Shield, Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 import { signOut, useSession } from "@/lib/auth-client";
@@ -23,15 +23,17 @@ import { cn } from "@/lib/utils";
 import { isDesktop } from "@/lib/edition";
 import { isDesktopReady } from "@/components/desktop/desktop-setup";
 import { DesktopVersion } from "@/components/desktop/desktop-account";
+import { LiveScheduleWatcher } from "@/components/desktop/live-schedule-watcher";
 
 // `mobile: false` keeps an item out of the five-slot mobile tab bar.
 // `social: true` items only show when social publishing is enabled for the user.
-// `web: true` items do not exist in Kortes Desktop.
-type NavItem = { href: string; label: string; icon: typeof Film; match: (path: string) => boolean; mobile?: boolean; social?: boolean; web?: boolean };
+// `web: true` items do not exist in Kortes Desktop; `desktop: true` items exist only there.
+type NavItem = { href: string; label: string; icon: typeof Film; match: (path: string) => boolean; mobile?: boolean; social?: boolean; web?: boolean; desktop?: boolean };
 
 const NAV: NavItem[] = [
   { href: "/", label: "Criar", icon: Sparkles, match: (p) => p === "/" },
   { href: "/list", label: "Biblioteca", icon: Film, match: (p) => p.startsWith("/list") || p.startsWith("/tasks") },
+  { href: "/lives", label: "Lives agendadas", icon: CalendarClock, match: (p) => p.startsWith("/lives"), mobile: false, desktop: true },
   { href: "/settings/social", label: "Redes Sociais", icon: Share2, match: (p) => p.startsWith("/settings/social"), social: true },
   { href: "/analytics", label: "Métricas", icon: ChartColumn, match: (p) => p.startsWith("/analytics"), social: true },
   { href: "/settings/api-keys", label: "Agentes & API", icon: Bot, match: (p) => p.startsWith("/settings/api-keys"), mobile: false, web: true },
@@ -88,7 +90,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const user = session?.user;
   const admin = Boolean((user as { is_admin?: boolean } | undefined)?.is_admin);
   const socialAccess = useSocialAccess(Boolean(user));
-  const nav = NAV.filter((item) => (!item.social || socialAccess) && !(isDesktop && item.web));
+  const nav = NAV.filter((item) => (!item.social || socialAccess) && !(isDesktop && item.web) && !(!isDesktop && item.desktop));
   const mobileNav = nav.filter((item) => item.mobile !== false);
   const items = admin ? [...nav, { href: "/admin", label: "Admin", icon: Shield, match: (p: string) => p.startsWith("/admin") }] : nav;
 
@@ -154,6 +156,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header> : null}
         {children}
+        {isDesktop && user ? <LiveScheduleWatcher /> : null}
       </div>
 
       {user ? <nav aria-label="Navegação mobile" style={{ gridTemplateColumns: `repeat(${mobileNav.length}, minmax(0, 1fr))` }} className="fixed inset-x-0 bottom-0 z-40 grid border-t bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
@@ -282,6 +285,7 @@ function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (
     const actions: PaletteEntry[] = [
       { id: "new", label: "Nova geração", hint: "Cole um link ou envie um arquivo", href: "/", icon: Plus },
       { id: "library", label: "Abrir biblioteca", href: "/list", icon: Film },
+      ...(isDesktop ? [{ id: "lives", label: "Lives agendadas", hint: "Cortar a live de um canal assim que ela começar", href: "/lives", icon: CalendarClock }] : []),
       ...(socialAccess ? [{ id: "social", label: "Contas sociais", hint: "Conectar YouTube, TikTok e Instagram", href: "/settings/social", icon: Share2 },
       { id: "analytics", label: "Métricas", hint: "Desempenho dos clipes publicados", href: "/analytics", icon: ChartColumn }] : []),
       ...(isDesktop ? [] : [{ id: "keys", label: "Agentes & API", hint: "Chaves de API e MCP", href: "/settings/api-keys", icon: Bot }]),

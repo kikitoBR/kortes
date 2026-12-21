@@ -6,6 +6,9 @@ type KortesDesktopBridge = {
   pickFolder: (current?: string) => Promise<string | null>;
   /** Opens the folder in Explorer; resolves to "" or the reason it could not. */
   openFolder: (folder: string) => Promise<string>;
+  /** "Abrir com o Windows": on/off, or null when not installed (dev). Older apps lack it. */
+  getOpenAtLogin?: () => Promise<boolean | null>;
+  setOpenAtLogin?: (enabled: boolean) => Promise<boolean | null>;
 };
 
 export function desktopBridge(): KortesDesktopBridge | undefined {

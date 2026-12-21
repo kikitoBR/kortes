@@ -30,4 +30,5 @@ async function proxyDesktopRequest(
 
 export const GET = proxyDesktopRequest;
 export const POST = proxyDesktopRequest;
+export const PATCH = proxyDesktopRequest;
 export const DELETE = proxyDesktopRequest;

@@ -162,6 +162,17 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   A refused settle is logged by the app ("The site refused to settle task ...").
   `/setup` and Configurações show the account card (`components/desktop/desktop-account.tsx`); the home page shows
   the free cuts left. See `site/README.md`.
+- **Lives agendadas** (`/lives` page, desktop only): channels (Twitch/Kick channel, YouTube `@canal` → `/@canal/live`,
+  `live.capture.schedulable_live_url`) saved in `live_schedules` (`/desktop/lives` CRUD, `LiveScheduleRepository`) with
+  the home form's options and an optional hours window (18→2 crosses midnight). The worker's cron
+  `check_live_schedules` (every minute, desktop only; `services/live_schedule.py`) probes each due channel and, when
+  it is live, creates the task through `routes.tasks.create_task_for_user` (the same code as `POST /tasks/`, so free
+  cuts, capacity and defaults apply). Each broadcast is cut once (`LiveStream.stream_id`; without an id a start in
+  the last 6 h counts as the same live), so a live stopped by hand is not restarted. Refusals are kept in
+  `last_error` and retried (no free cuts: 30 min). The home form offers "Agendar esta live" when a channel answers
+  `LIVE_NOT_ON_AIR` (yt-dlp's "not currently live" is mapped to it, `capture.looks_offline`). The app shell polls the
+  list and shows a toast/Windows notice when a scheduled live starts (`LiveScheduleWatcher`). "Abrir o Kortes junto
+  com o Windows" (`kortesDesktop.get/setOpenAtLogin`, Electron login item with `--kortes-startup`: starts minimized).
 - The app's version (`KORTES_APP_VERSION`, `GET /desktop/version`) shows in Configurações and the sidebar.
 - Videos up to 10 h (`MAX_VIDEO_DURATION` defaults to 36000 in desktop mode).
 - **Installer** (`desktop/build/installer.nsh`, electron-builder's `customCheckAppRunning`/`customRemoveFiles` hooks):

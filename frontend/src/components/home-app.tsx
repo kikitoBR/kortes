@@ -37,6 +37,7 @@ import { WebcamRegionPicker, type WebcamRegion } from "@/components/webcam-regio
 import { isLiveLink } from "@/lib/live-links";
 import { isDesktop } from "@/lib/edition";
 import { FreePlanBanner, useDesktopAccount } from "@/components/desktop/desktop-account";
+import { scheduleLive } from "@/lib/live-schedules";
 import { DURATIONS, FRAMINGS, normalizeVideoDefaults, type ClipDuration, type OutputFormat } from "@/lib/video-defaults";
 
 interface CaptionTemplate {
@@ -64,6 +65,9 @@ export default function HomeApp() {
   const [isLoading, setIsLoading] = useState(false);
   const { account: desktopAccount, refresh: refreshDesktopAccount } = useDesktopAccount(isDesktop);
   const [freePlanMessage, setFreePlanMessage] = useState<string | null>(null);
+  // Kortes Desktop: a channel that is not live yet can be scheduled ("Lives agendadas").
+  const [scheduleOffer, setScheduleOffer] = useState<{ url: string; options: Record<string, unknown> } | null>(null);
+  const [scheduleStatus, setScheduleStatus] = useState<"idle" | "saving" | "saved">("idle");
 
   // Configurações → "Padrões para novos vídeos": the form starts from them.
   useEffect(() => {
@@ -290,6 +294,8 @@ export default function HomeApp() {
     setIsLoading(true);
     setError(null);
     setStatusMessage("");
+    setScheduleOffer(null);
+    setScheduleStatus("idle");
 
     const fontOptions = buildFontOptionsPayload(fontFamily, fontSize, fontColor);
 
@@ -306,28 +312,38 @@ export default function HomeApp() {
       }
 
       setStatusMessage(sourceType === "youtube" ? "Verificando duração do vídeo…" : "Iniciando geração…");
+      const taskOptions = {
+        font_options: fontOptions,
+        caption_template: captionTemplate,
+        processing_mode: "fast",
+        output_format: outputFormat,
+        add_subtitles: addSubtitles,
+        cut_long_pauses: cutLongPauses,
+        pause_threshold_ms: normalizedPauseThreshold,
+        remove_filler_words: removeFillerWords,
+        filtered_words: normalizedFilteredWords,
+        clip_duration: clipDuration,
+        webcam_region: WEBCAM_LAYOUTS.includes(outputFormat) ? webcamRegion : null,
+        hook_intro: hookIntro,
+      };
       const startResponse = await fetch("/api/tasks/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           source: { url: videoUrl, title: sourceType === "upload" && file?.name ? file.name.slice(0, 500) : null },
-          font_options: fontOptions,
-          caption_template: captionTemplate,
-          processing_mode: "fast",
-          output_format: outputFormat,
-          add_subtitles: addSubtitles,
-          cut_long_pauses: cutLongPauses,
-          pause_threshold_ms: normalizedPauseThreshold,
-          remove_filler_words: removeFillerWords,
-          filtered_words: normalizedFilteredWords,
-          clip_duration: clipDuration,
-          webcam_region: WEBCAM_LAYOUTS.includes(outputFormat) ? webcamRegion : null,
-          hook_intro: hookIntro,
+          ...taskOptions,
         }),
       });
 
       if (!startResponse.ok) {
         const info = await parseApiError(startResponse, `API error: ${startResponse.status}`);
+        if (isDesktop && info.code === "LIVE_NOT_ON_AIR") {
+          // Not live yet: offer to start cutting by itself when it goes on air.
+          setScheduleOffer({ url: videoUrl, options: taskOptions });
+          setIsLoading(false);
+          setStatusMessage("");
+          return;
+        }
         if (isDesktop && startResponse.status === 402) {
           // Free plan: no free cut left, or this video was already cut.
           setFreePlanMessage(info.message || "Seus cortes grátis acabaram.");
@@ -832,6 +848,44 @@ export default function HomeApp() {
           </form>
 
           {isLoading && statusMessage && <p role="status" className="mt-3 text-center text-sm text-muted-foreground sm:hidden">{statusMessage}</p>}
+
+          {scheduleOffer && (
+            <div className="mt-4 rounded-xl border bg-background p-4 text-sm" role="status">
+              {scheduleStatus === "saved" ? (
+                <p>
+                  Agendado. Quando a live começar, o Kortes corta sozinho com estas opções. Acompanhe em{" "}
+                  <Link href="/lives" className="font-medium underline-offset-2 hover:underline">Lives agendadas</Link>.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <p>
+                    <span className="font-medium">Esse canal não está ao vivo agora.</span>{" "}
+                    <span className="text-muted-foreground">Quer que o Kortes comece a cortar sozinho quando a live começar, com estas opções?</span>
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="shrink-0"
+                    disabled={scheduleStatus === "saving"}
+                    onClick={async () => {
+                      setScheduleStatus("saving");
+                      try {
+                        await scheduleLive({ url: scheduleOffer.url, options: scheduleOffer.options });
+                        setScheduleStatus("saved");
+                      } catch (scheduleError) {
+                        setScheduleStatus("idle");
+                        setScheduleOffer(null);
+                        setError(scheduleError instanceof Error ? scheduleError.message : "Não foi possível agendar.");
+                      }
+                    }}
+                  >
+                    {scheduleStatus === "saving" ? <Loader2 className="size-4 animate-spin" /> : null}
+                    Agendar esta live
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
 
           {error && (
             <Alert className="mt-4 border-red-200 bg-red-50">

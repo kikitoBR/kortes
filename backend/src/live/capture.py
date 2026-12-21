@@ -61,6 +61,8 @@ class LiveStream:
     is_live: bool
     inputs: List[Dict[str, Any]] = field(default_factory=list)
     video_id: Optional[str] = None
+    # This broadcast's id on any platform ("Lives agendadas" cuts each one once).
+    stream_id: Optional[str] = None
 
 
 def live_embed(url: str, video_id: Optional[str] = None) -> Optional[Dict[str, str]]:
@@ -103,7 +105,10 @@ def probe_live(url: str) -> LiveStream:
     # YouTube appends the start date to live titles; drop it.
     title = re.sub(r"\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", "", title)[:500]
     video_id = info.get("id") if live_platform(url) == "youtube" else None
-    return LiveStream(title=title or "Live", is_live=is_live, inputs=inputs, video_id=video_id)
+    stream_id = str(info.get("id") or "").strip() or None
+    return LiveStream(
+        title=title or "Live", is_live=is_live, inputs=inputs, video_id=video_id, stream_id=stream_id
+    )
 
 
 def _input_args(item: Dict[str, Any], *, realtime: bool = True, newest: bool = False) -> List[str]:
@@ -267,3 +272,50 @@ def is_youtube_live_link(url: str) -> bool:
         return False
     host = (parsed.hostname or "").lower()
     return host.endswith("youtube.com") and re.search(r"/live(/|$)", parsed.path or "") is not None
+
+
+_YOUTUBE_CHANNEL_PATH = re.compile(r"^/(@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)")
+_OFFLINE_MARKERS = ("not currently live", "is offline", "not live", "is not live", "isn't live", "no live")
+
+
+def youtube_channel_live_url(url: str) -> Optional[str]:
+    """youtube.com/@canal (or /channel/UC…, /c/…, /user/…) → that channel's /live page."""
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host.endswith("youtube.com") or get_youtube_video_id(url):
+        return None
+    match = _YOUTUBE_CHANNEL_PATH.match(parsed.path or "")
+    return f"https://www.youtube.com/{match.group(1)}/live" if match else None
+
+
+def schedulable_live_url(url: str) -> Optional[str]:
+    """The link "Lives agendadas" watches: a Twitch/Kick channel or a YouTube channel's /live.
+
+    A single YouTube video (watch?v=…) is a one-off and cannot be watched for the
+    next live, so it is refused (None).
+    """
+    text = (url or "").strip()
+    platform = live_platform(text)
+    if platform is None:
+        return None
+    if platform != "youtube":
+        parts = [p for p in (urlparse(text).path or "").split("/") if p]
+        if not parts or parts[0].lower() in {"videos", "directory", "popout", "embed", "clip", "clips"}:
+            return None
+        host = "www.twitch.tv" if platform == "twitch" else "kick.com"
+        return f"https://{host}/{parts[0]}"
+    channel = youtube_channel_live_url(text)
+    if channel:
+        return channel
+    if is_youtube_live_link(text) and not get_youtube_video_id(text):
+        return text.split("?")[0].rstrip("/")
+    return None
+
+
+def looks_offline(error: BaseException) -> bool:
+    """yt-dlp's way of saying "this channel is not live now"."""
+    message = str(error).lower()
+    return any(marker in message for marker in _OFFLINE_MARKERS)

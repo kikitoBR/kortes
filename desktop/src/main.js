@@ -18,6 +18,8 @@ let services = null;
 let quitting = false;
 
 const UPDATE_CHECK_HOURS = 4;
+// Windows starts Kortes with this flag when "Abrir com o Windows" is on.
+const STARTUP_ARG = "--kortes-startup";
 
 function log(line) {
   const paths = services?.layout;
@@ -143,6 +145,8 @@ async function start() {
     log(`a página caiu (${details.reason}); recarregando`);
     if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
   });
+  // Opened with Windows ("Lives agendadas"): start minimized in the taskbar.
+  if (process.argv.includes(STARTUP_ARG)) mainWindow.minimize();
   showSplash(mainWindow, "Abrindo o Kortes…");
 
   // Links to other sites (AssemblyAI sign-up, help) open in the person's browser.
@@ -235,4 +239,17 @@ ipcMain.handle("kortes:open-folder", async (_event, folder) => {
   }
   // shell.openPath answers "" when it opened, or the reason it did not.
   return shell.openPath(folder);
+});
+
+// "Lives agendadas" → "Abrir o Kortes junto com o Windows" (minimized, so the saved
+// channels keep being watched after the PC restarts).
+ipcMain.handle("kortes:get-open-at-login", () => {
+  if (!app.isPackaged) return null;
+  return app.getLoginItemSettings({ args: [STARTUP_ARG] }).openAtLogin;
+});
+
+ipcMain.handle("kortes:set-open-at-login", (_event, enabled) => {
+  if (!app.isPackaged) return null;
+  app.setLoginItemSettings({ openAtLogin: Boolean(enabled), args: [STARTUP_ARG] });
+  return app.getLoginItemSettings({ args: [STARTUP_ARG] }).openAtLogin;
 });

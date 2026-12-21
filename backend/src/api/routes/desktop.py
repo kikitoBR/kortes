@@ -289,3 +289,123 @@ async def reply_support(thread_id: str, payload: SupportReply, request: Request,
         "POST", f"/support/{thread_id}/messages", site_url=config.kortes_site_url,
         license_key=config.openai_api_key, payload=payload.model_dump(),
     ))
+
+
+# "Lives agendadas": channels watched every minute; their next live is cut by itself
+# (services/live_schedule.py, cron check_live_schedules in the worker).
+
+_OPTION_KEYS = {
+    "font_options", "caption_template", "processing_mode", "output_format", "add_subtitles",
+    "cut_long_pauses", "pause_threshold_ms", "remove_filler_words", "filtered_words",
+    "clip_duration", "webcam_region", "hook_intro", "clip_count", "strictness",
+    "title_overlay", "title_style",
+}
+
+
+class LiveSchedulePayload(BaseModel):
+    url: str
+    title: str = ""
+    options: dict = {}
+    hours_from: int | None = None
+    hours_to: int | None = None
+
+
+class LiveScheduleUpdate(BaseModel):
+    active: bool | None = None
+    hours_from: int | None = None
+    hours_to: int | None = None
+    all_day: bool = False
+
+
+def _hour(value: int | None) -> int | None:
+    return value if isinstance(value, int) and 0 <= value <= 23 else None
+
+
+def _schedule_payload(item: dict) -> dict:
+    from ...live.capture import live_platform
+
+    def when(value):
+        return value.isoformat() if value is not None else None
+
+    return {
+        "id": item["id"],
+        "url": item["url"],
+        "title": item.get("title") or "",
+        "platform": live_platform(item["url"]),
+        "active": bool(item.get("active")),
+        "hours_from": item.get("hours_from"),
+        "hours_to": item.get("hours_to"),
+        "state": item.get("state") or "waiting",
+        "last_error": item.get("last_error"),
+        "last_task_id": item.get("last_task_id"),
+        "task_status": item.get("task_status"),
+        "last_started_at": when(item.get("last_started_at")),
+        "checked_at": when(item.get("checked_at")),
+        "options": {
+            key: (item.get("options") or {}).get(key)
+            for key in ("clip_duration", "output_format", "clip_count")
+        },
+    }
+
+
+@router.get("/lives")
+async def list_live_schedules(request: Request, db: AsyncSession = Depends(get_db)):
+    from ...repositories.live_schedule_repository import LiveScheduleRepository
+
+    user_id = await resolve_authenticated_user_id(request, db, get_config())
+    return {"schedules": [_schedule_payload(item) for item in await LiveScheduleRepository.list_for_user(db, user_id)]}
+
+
+@router.post("/lives")
+async def create_live_schedule(payload: LiveSchedulePayload, request: Request, db: AsyncSession = Depends(get_db)):
+    from ...live.capture import live_platform, schedulable_live_url
+    from ...repositories.live_schedule_repository import LiveScheduleRepository
+
+    user_id = await resolve_authenticated_user_id(request, db, get_config())
+    url = schedulable_live_url(payload.url)
+    if not url:
+        return JSONResponse(
+            {
+                "detail": "Cole o link de um canal: twitch.tv/canal, kick.com/canal ou youtube.com/@canal.",
+                "code": "LIVE_SCHEDULE_URL",
+            },
+            status_code=422,
+        )
+    options = {key: value for key, value in (payload.options or {}).items() if key in _OPTION_KEYS}
+    title = payload.title.strip() or url.rstrip("/").split("/")[-1 if live_platform(url) != "youtube" else -2]
+    schedule_id = await LiveScheduleRepository.upsert(
+        db, user_id, url, title, options, _hour(payload.hours_from), _hour(payload.hours_to)
+    )
+    item = await LiveScheduleRepository.get(db, schedule_id, user_id)
+    return _schedule_payload(item) if item else {"id": schedule_id}
+
+
+@router.patch("/lives/{schedule_id}")
+async def update_live_schedule(
+    schedule_id: str, payload: LiveScheduleUpdate, request: Request, db: AsyncSession = Depends(get_db)
+):
+    from ...repositories.live_schedule_repository import LiveScheduleRepository
+
+    user_id = await resolve_authenticated_user_id(request, db, get_config())
+    values: dict = {}
+    if payload.active is not None:
+        values["active"] = payload.active
+    if payload.all_day:
+        values["hours_from"] = values["hours_to"] = None
+    elif payload.hours_from is not None or payload.hours_to is not None:
+        values["hours_from"] = _hour(payload.hours_from)
+        values["hours_to"] = _hour(payload.hours_to)
+    if not await LiveScheduleRepository.update_settings(db, schedule_id, user_id, values):
+        return JSONResponse({"detail": "Agendamento não encontrado."}, status_code=404)
+    item = await LiveScheduleRepository.get(db, schedule_id, user_id)
+    return _schedule_payload(item) if item else {"id": schedule_id}
+
+
+@router.delete("/lives/{schedule_id}")
+async def delete_live_schedule(schedule_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    from ...repositories.live_schedule_repository import LiveScheduleRepository
+
+    user_id = await resolve_authenticated_user_id(request, db, get_config())
+    if not await LiveScheduleRepository.delete(db, schedule_id, user_id):
+        return JSONResponse({"detail": "Agendamento não encontrado."}, status_code=404)
+    return {"ok": True}

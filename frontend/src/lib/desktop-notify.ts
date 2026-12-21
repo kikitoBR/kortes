@@ -30,3 +30,19 @@ export async function notifyClipReady(clip: { hook_title?: string | null } | nul
   });
   notice.onclick = () => window.focus();
 }
+
+/** "Lives agendadas": a saved channel went live and Kortes started cutting it. */
+export async function notifyScheduledLive(channel: string, href: string) {
+  if (!isDesktop || typeof Notification === "undefined") return;
+  if (!(await notifyEnabled())) return;
+  if (Notification.permission === "default") await Notification.requestPermission().catch(() => undefined);
+  if (Notification.permission !== "granted") return;
+  const notice = new Notification("A live começou: o Kortes está cortando", {
+    body: channel ? `${channel} entrou ao vivo. Os cortes vão aparecer enquanto ela acontece.` : "Os cortes vão aparecer enquanto ela acontece.",
+    icon: "/logo.png",
+  });
+  notice.onclick = () => {
+    window.focus();
+    window.location.href = href;
+  };
+}

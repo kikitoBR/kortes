@@ -227,9 +227,20 @@ async def _detect_live_stream(url: str, *, requested: bool = False, quiet: bool 
     try:
         stream = await asyncio.wait_for(run_in_thread(probe_live, url), timeout=60)
     except Exception as exc:
+        from ...live.capture import looks_offline
+
         logger.warning("Live probe failed for %s: %s", url, exc)
         if quiet:
             return None
+        if looks_offline(exc):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "LIVE_NOT_ON_AIR",
+                    "message": "Esse canal não está ao vivo agora. Nenhuma geração foi usada.",
+                    "schedulable": True,
+                },
+            ) from None
         raise HTTPException(
             status_code=503,
             detail={
@@ -467,6 +478,24 @@ async def create_task(request: Request, db: AsyncSession = Depends(get_db)):
     if not isinstance(raw_source, dict) or not isinstance(raw_source.get("url"), str) or not raw_source["url"].strip():
         raise HTTPException(status_code=400, detail="O link de origem é obrigatório")
     user_id = await _get_user_id_from_headers(request, db)
+    return await create_task_for_user(
+        db, user_id, data, queue_adapter=getattr(request.app.state, "queue_adapter", JobQueue)
+    )
+
+
+async def create_task_for_user(
+    db: AsyncSession, user_id: str, data: Dict[str, Any], *, queue_adapter: Any = JobQueue
+) -> Dict[str, Any]:
+    """Create a task from a form/API payload and enqueue it ("Lives agendadas" too)."""
+    from ...live.capture import youtube_channel_live_url
+
+    raw_source = data.get("source")
+    if not isinstance(raw_source, dict) or not isinstance(raw_source.get("url"), str) or not raw_source["url"].strip():
+        raise HTTPException(status_code=400, detail="O link de origem é obrigatório")
+    # A YouTube channel page means its live (youtube.com/@canal → /@canal/live).
+    channel_live = youtube_channel_live_url(raw_source["url"])
+    if channel_live:
+        raw_source = {**raw_source, "url": channel_live}
 
     # Get font options
     font_options = data.get("font_options", {})
@@ -676,7 +705,6 @@ async def create_task(request: Request, db: AsyncSession = Depends(get_db)):
                     }
 
                 # Enqueue job for worker
-                queue_adapter = getattr(request.app.state, "queue_adapter", JobQueue)
                 job_id = await queue_adapter.enqueue_processing_job(
                     "process_video_task",
                     processing_mode,

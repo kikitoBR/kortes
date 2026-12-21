@@ -292,6 +292,13 @@ async def refresh_social_metrics(ctx: Dict[str, Any]) -> Dict[str, Any]:
 from ..services.editor_service import prepare_editor, export_editor, combine_editor
 from ..services.social_service import PUBLISH_JOB_TIMEOUT_SECONDS
 
+async def check_live_schedules(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Kortes Desktop "Lives agendadas": cut each saved channel's live as it starts."""
+    from ..services.live_schedule import check_live_schedules as check
+
+    return await check(ctx)
+
+
 # Worker configuration for arq
 class WorkerSettings:
     """Configuration for arq worker."""
@@ -334,6 +341,9 @@ class WorkerSettings:
         cron(purge_expired_source_videos, hour=3, minute=30, timeout=1800),
         cron(purge_live_archives, hour=4, minute=10, timeout=1800),
     ]
+    if config.desktop:
+        # "Lives agendadas": every minute, start cutting the saved channels that went live.
+        cron_jobs += [cron(check_live_schedules, second=20, timeout=300, run_at_startup=True)]
     if not config.desktop:  # Kortes Desktop has no social publishing
         cron_jobs += [
             # Every minute: promote due scheduled posts and poll async publishes.

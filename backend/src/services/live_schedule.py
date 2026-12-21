@@ -131,8 +131,14 @@ async def check_live_schedules(ctx: Optional[Dict[str, Any]] = None) -> Dict[str
     """Cron: check every channel whose turn has come (a few at a time)."""
     from ..database import AsyncSessionLocal
 
+    from ..runtime_settings import load_runtime_settings_cache
+
     async with AsyncSessionLocal() as db:
         schedules = await LiveScheduleRepository.due(db)
+        if schedules:
+            # The worker process only knows the saved account (session, license) once it
+            # reads app_settings: without this every start failed as "signed out".
+            await load_runtime_settings_cache(db)
     if not schedules:
         return {"checked": 0}
     gate = asyncio.Semaphore(CONCURRENT_CHECKS)

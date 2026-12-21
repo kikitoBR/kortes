@@ -165,3 +165,38 @@ async def test_a_live_that_ends_between_the_two_looks_keeps_waiting():
 
     state, record, _, _ = await _run(_schedule(), stream=SimpleNamespace(stream_id="1"), create=gone)
     assert state == "waiting" and record.get("error") is None
+
+
+@pytest.mark.asyncio
+async def test_the_cron_reads_the_saved_account_before_starting(monkeypatch):
+    # The worker only knows the signed-in account after loading app_settings:
+    # without it every scheduled live failed as "Entre na sua conta do Kortes".
+    from src import database, runtime_settings
+    from src.repositories.live_schedule_repository import LiveScheduleRepository
+
+    calls: list[str] = []
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def due(db):
+        return [{"id": "s1", "url": "https://www.twitch.tv/canal"}]
+
+    async def load(db):
+        calls.append("load")
+
+    async def check(schedule):
+        calls.append("check")
+        return "live"
+
+    monkeypatch.setattr(database, "AsyncSessionLocal", Session)
+    monkeypatch.setattr(LiveScheduleRepository, "due", staticmethod(due))
+    monkeypatch.setattr(runtime_settings, "load_runtime_settings_cache", load)
+    monkeypatch.setattr(live_schedule, "check_schedule", check)
+
+    await live_schedule.check_live_schedules({})
+    assert calls == ["load", "check"]

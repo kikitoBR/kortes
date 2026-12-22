@@ -5,8 +5,8 @@ import { useEffect, useRef } from "react";
 /**
  * "Bastidores": the Kortes crew assembling a clip, like the app's assembly show.
  * Câmera frames the live, Diretor drops the moments on the timeline, Montador
- * types the title, Legendista syncs the captions, and the phone shows the clip
- * taking shape. A 10 s loop that runs while the section is on screen; the live
+ * types the title, Legendista syncs the captions, Revisor checks the hook, the
+ * title and the ending, and the phone shows the clip taking shape. A 13 s loop that runs while the section is on screen; the live
  * and the phone are drawn from one video so they stay in sync.
  */
 
@@ -16,7 +16,14 @@ const GAME = { x: 378, y: 0, w: 843, h: 900 };
 const FACE = { x: 180, y: 103, w: 70, h: 91 };
 const TITLE = "A MISSÃO MAIS TENSA DO GTA 6";
 const CAPS = ["OLHA", "ISSO", "AQUI!"];
-const LOOP = 10;
+const LOOP = 13;
+// what the Revisor checks, and when it gets there
+const CHECKS = [
+  { text: "Gancho", at: 8.3 },
+  { text: "Título", at: 9.1 },
+  { text: "Final", at: 9.9 },
+];
+const READY = 10.6;
 
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const prog = (t: number, a: number, b: number) => clamp((t - a) / (b - a));
@@ -30,6 +37,7 @@ const STAGES = [
   { who: "Diretor", color: "#eb5116", from: 2.6, to: 4.6, doing: "levando os trechos para a linha do tempo" },
   { who: "Montador", color: "#12a150", from: 4.6, to: 6.0, doing: "escrevendo o título" },
   { who: "Legendista", color: "#d6336c", from: 6.0, to: 7.6, doing: "sincronizando a legenda" },
+  { who: "Revisor", color: "#0284c7", from: 7.6, to: READY, doing: "conferindo gancho, título e final" },
 ];
 
 export function Backstage() {
@@ -176,12 +184,12 @@ export function Backstage() {
         const state = t < s.from ? "wait" : t < s.to ? "work" : "done";
         if (li.dataset.state !== state) {
           li.dataset.state = state;
-          li.querySelector(".bs-st")!.textContent = state === "wait" ? "na fila" : state === "work" ? "trabalhando…" : "pronto ✓";
+          li.querySelector(".bs-st")!.textContent = state === "wait" ? "na fila" : state === "work" ? "trabalhando…" : s.who === "Revisor" ? "9/10 · aprovado" : "pronto ✓";
         }
       });
       const now = STAGES.find((s) => t >= s.from && t < s.to);
       const label = $<HTMLElement>(".bs-now");
-      const want = now ? `${now.who} ${now.doing}` : t >= 7.6 ? "Corte pronto para postar" : "Lendo a live…";
+      const want = now ? `${now.who} ${now.doing}` : t >= READY ? "Corte pronto para postar" : "Lendo a live…";
       if (label.textContent !== want) label.textContent = want;
 
       // Diretor drops 3 moments onto the video lane
@@ -204,7 +212,13 @@ export function Backstage() {
         c.style.transform = `translateY(${(1 - clamp(k)) * -24}px) scale(${lerp(0.7, 1, clamp(k))})`;
       });
       // playhead
-      $<HTMLElement>(".bs-head").style.left = `calc((100% - var(--lab)) * ${prog(t, 2.6, 7.8)})`;
+      $<HTMLElement>(".bs-head").style.left = `calc((100% - var(--lab)) * ${t < 7.7 ? prog(t, 2.6, 7.6) : prog(t, 7.7, READY)})`;
+      // the Revisor's checks land where it looked
+      $$(".bs-check").forEach((c, i) => {
+        const k = clamp((t - CHECKS[i].at) / 0.35);
+        c.style.opacity = String(clamp(k * 2));
+        c.style.transform = `scale(${lerp(0.6, 1, clamp(back(k), 0, 1.1))})`;
+      });
       // the working agent's cursor
       const cur = $<HTMLElement>(".bs-cursor");
       if (now) {
@@ -220,6 +234,16 @@ export function Backstage() {
         if (now.who === "Câmera") {
           x = monR.left - r.left + monR.width * lerp(0.12, 0.62, ease(k));
           y = monR.top - r.top + monR.height * lerp(0.3, 0.85, ease(k));
+        } else if (now.who === "Revisor") {
+          // from one check to the next, resting on each
+          const spots = $$(".bs-check").map((c) => ({
+            x: lanes.left - r.left + c.offsetLeft + c.offsetWidth * 0.6,
+            y: lanes.top - r.top + c.offsetTop + c.offsetHeight * 0.7,
+          }));
+          const a = ease(prog(t, 8.45, 9.05));
+          const b = ease(prog(t, 9.25, 9.85));
+          x = lerp(lerp(spots[0].x, spots[1].x, a), spots[2].x, b);
+          y = lerp(lerp(spots[0].y, spots[1].y, a), spots[2].y, b);
         } else {
           const lane = now.who === "Diretor" ? 0 : now.who === "Montador" ? 1 : 2;
           const lx = lanes.left - r.left + 110;
@@ -232,8 +256,8 @@ export function Backstage() {
         cur.style.transform = `translate(${x}px, ${y}px)`;
       } else cur.style.opacity = "0";
       const done = $<HTMLElement>(".bs-done");
-      const dk = back(clamp((t - 7.7) / 0.5));
-      done.style.opacity = String(clamp((t - 7.7) / 0.2) * (1 - prog(t, LOOP - 0.5, LOOP)));
+      const dk = back(clamp((t - READY - 0.1) / 0.5));
+      done.style.opacity = String(clamp((t - READY - 0.1) / 0.2) * (1 - prog(t, LOOP - 0.5, LOOP)));
       done.style.transform = `scale(${lerp(0.6, 1, clamp(dk))})`;
     };
 
@@ -290,6 +314,7 @@ export function Backstage() {
         <div className="bs-lane"><span>Legenda</span><div>
           {CAPS.map((c) => <b key={c} className="bs-cap">{c}</b>)}
         </div></div>
+        {CHECKS.map((c) => <b key={c.text} className="bs-check">✓ {c.text}</b>)}
         <i className="bs-head" />
       </div>
       <div className="bs-cursor"><svg width="26" height="26" viewBox="0 0 24 24"><path d="M4 2l15 9-6.5 1.6L9.8 19z" fill="var(--c)" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" /></svg><span /></div>

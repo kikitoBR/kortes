@@ -230,7 +230,7 @@ export default async function Home() {
       <section id="bastidores" className="lp-section">
         <p className="lp-eyebrow">Bastidores</p>
         <h2 className="lp-h2">Veja o agente <span>montando o corte.</span></h2>
-        <p className="lp-lead">A Câmera enquadra, o Diretor escolhe o trecho, o Montador escreve o título e a Legendista sincroniza cada palavra. Tudo enquanto a live segue.</p>
+        <p className="lp-lead">A Câmera enquadra, o Diretor escolhe o trecho, o Montador escreve o título a Legendista sincroniza cada palavra e o Revisor confere tudo antes de liberar. Enquanto isso, a live segue.</p>
         <Backstage />
       </section>
 

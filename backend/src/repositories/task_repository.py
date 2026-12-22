@@ -108,6 +108,15 @@ class TaskRepository:
             raise
 
     @staticmethod
+    async def remove_source_metadata(db: AsyncSession, task_id: str, keys: List[str]) -> None:
+        """Drop keys (save_source_metadata only merges, it never removes)."""
+        await db.execute(
+            text("UPDATE tasks SET source_metadata = source_metadata - CAST(:keys AS TEXT[]) WHERE id = :task_id"),
+            {"task_id": task_id, "keys": keys},
+        )
+        await commit_unless_editing(db)
+
+    @staticmethod
     async def load_source_metadata(db: AsyncSession, task_id: str) -> Dict[str, Any]:
         result = await db.execute(
             text("SELECT source_metadata FROM tasks WHERE id = :task_id"),

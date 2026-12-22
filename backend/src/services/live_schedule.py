@@ -3,7 +3,8 @@
 The worker's cron (`check_live_schedules`, every minute) asks yt-dlp whether each saved
 channel is live. When one is, the live task is created exactly as if the link had been
 pasted in the home form, with the options saved with the channel. Each broadcast is cut
-once: a live stopped by hand is not started again while it is still on air.
+once: a live stopped by hand is not started again while it is still on air, but one whose
+task failed is resumed until it works.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ ERROR_RETRY_SECONDS = 5 * 60
 # Lives with no stream id: a task started this recently is the same broadcast.
 SAME_LIVE_SECONDS = 6 * 60 * 60
 CONCURRENT_CHECKS = 3
+# A failed live still on air is tried again after this.
+FAILED_RETRY_SECONDS = 2 * 60
 ACTIVE_TASK = {"queued", "processing"}
 
 
@@ -59,6 +62,14 @@ async def _default_create(user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
         return await create_task_for_user(db, user_id, data)
 
 
+async def _default_resume(task_id: str) -> Dict[str, Any]:
+    from ..api.routes.tasks import resume_task_by_id
+    from ..database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        return await resume_task_by_id(db, task_id)
+
+
 async def _default_record(schedule_id: str, **values: Any) -> None:
     from ..database import AsyncSessionLocal
 
@@ -73,6 +84,7 @@ async def check_schedule(
     probe: Callable[[str], Awaitable[Any]] = _default_probe,
     create: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]] = _default_create,
     record: Callable[..., Awaitable[None]] = _default_record,
+    resume: Callable[[str], Awaitable[Dict[str, Any]]] = _default_resume,
 ) -> str:
     """Check one channel and start its live task when it is on air; returns the new state."""
     now = now or datetime.now().astimezone()
@@ -92,16 +104,17 @@ async def check_schedule(
         return await done("waiting")
 
     stream_id = getattr(stream, "stream_id", None)
+    same_live = False
     if stream_id:
-        if stream_id == schedule.get("last_stream_id"):
-            return await done("cut")  # this broadcast was already cut (or stopped by hand)
+        same_live = stream_id == schedule.get("last_stream_id")
     else:
         started = schedule.get("last_started_at")
         if started is not None:
             if started.tzinfo is None:
                 started = started.replace(tzinfo=timezone.utc)
-            if (now - started).total_seconds() < SAME_LIVE_SECONDS:
-                return await done("cut")
+            same_live = (now - started).total_seconds() < SAME_LIVE_SECONDS
+    if same_live and not (schedule.get("task_status") == "error" and schedule.get("last_task_id")):
+        return await done("cut")  # this broadcast was already cut (or stopped by hand)
 
     data = {
         **(schedule.get("options") or {}),
@@ -109,6 +122,11 @@ async def check_schedule(
         "live": True,
     }
     try:
+        if same_live:
+            # It failed (the stream was not ready yet, a drop): the same task goes on.
+            await resume(schedule["last_task_id"])
+            logger.info("Scheduled live %s: task %s failed and was resumed", schedule["url"], schedule["last_task_id"])
+            return await done("live", FAILED_RETRY_SECONDS)
         result = await create(schedule["user_id"], data)
     except HTTPException as exc:
         message, code = _detail_message(exc)

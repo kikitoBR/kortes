@@ -1,9 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { after } from "next/server";
-import { accountByEmail, isPro, normalizeEmail, setPlan, validEmail, type Plan } from "@/lib/accounts";
+import { accountByEmail, isPro, keepLicenseInStep, normalizeEmail, setPlan, validEmail, type Plan } from "@/lib/accounts";
 import { db } from "@/lib/db";
 import { json } from "@/lib/http";
-import { syncLicense } from "@/lib/license-admin";
+import { sendWelcome } from "@/lib/mail";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +15,8 @@ export const dynamic = "force-dynamic";
  *                                          the account is created from the buyer's e-mail if missing
  *   SUBSCRIPTION_PLAN_CHANGED            → the new plan, until plan.next_charge_date
  *   SALE_REFUNDED, SALE_CHARGEBACK, SALE_MED → back to free (unless it refunds another plan)
- *   SUBSCRIPTION_EXPIRED                 → Pro ends (3 days of grace, isPro)
+ *   SUBSCRIPTION_EXPIRED                 → Pro ends (3 days of grace, isPro), unless another
+ *                                          purchase already paid for later (monthly → yearly)
  *   SUBSCRIPTION_CANCELED                → nothing: the paid period runs out by itself
  *   anything else (Pix/boleto generated, refused, abandoned cart) → logged only
  * Kirvano does not retry, but a manual resend repeats the same JSON: sale_id + event
@@ -104,9 +105,7 @@ export async function POST(request: Request) {
   // The license server is told after Kirvano has its answer (5 s limit).
   const apply = async (accountId: string, next: Plan, until: Date | null) => {
     const row = await setPlan(sql, accountId, next, until, { syncLicense: false });
-    if (row?.license_id) {
-      after(() => syncLicense(row.license_id, { pro: isPro(row), blocked: row.status === "blocked" }).catch(() => {}));
-    }
+    if (row) after(() => keepLicenseInStep(sql, row));
   };
   const day = (date: Date | null) => (date ? ` até ${date.toISOString().slice(0, 10)}` : "");
 
@@ -131,6 +130,7 @@ export async function POST(request: Request) {
       until = new Date(current.plan_until);
     }
     await apply(current.id, effective, effective === "lifetime" ? null : until);
+    if (event === "SALE_APPROVED") after(() => sendWelcome(email, { firstAccess: !current.password_hash }));
     return finish(`plano ${effective}${effective === "lifetime" ? "" : day(until)}`, true);
   }
 
@@ -154,6 +154,12 @@ export async function POST(request: Request) {
   }
   if (event === "SUBSCRIPTION_EXPIRED") {
     if (account.plan === "lifetime") return finish("assinatura vencida: vitalício mantido", true);
+    // Someone who moved from monthly to yearly lets the old monthly run out: what was
+    // paid for later stays. An unpaid renewal expires around the date already paid.
+    const paidUntil = account.plan_until ? new Date(account.plan_until) : null;
+    if (paidUntil && paidUntil.getTime() > Date.now() + 2 * 864e5) {
+      return finish(`assinatura antiga vencida: ${account.plan}${day(paidUntil)} mantido`, true);
+    }
     await apply(account.id, account.plan, new Date());
     return finish("assinatura vencida: Pro acaba em 3 dias se não pagar", true);
   }

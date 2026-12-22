@@ -21,6 +21,8 @@ def resume_context(monkeypatch):
         get_task_by_id=AsyncMock(return_value=task),
         update_task_status=AsyncMock(return_value=True),
     )
+    monkeypatch.setattr(tasks.TaskRepository, "update_task_status", repo.update_task_status)
+    monkeypatch.setattr(tasks.TaskRepository, "remove_source_metadata", AsyncMock())
     monkeypatch.setattr(tasks, "TaskService", lambda _db: SimpleNamespace(task_repo=repo))
     monkeypatch.setattr(tasks, "_require_task_owner", AsyncMock(return_value=task))
     monkeypatch.setattr(tasks, "_save_task_source_metadata", AsyncMock())

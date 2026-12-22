@@ -346,3 +346,48 @@ def test_a_free_live_says_its_limit_and_stops_once_it_is_spent(config, tmp_path)
     assert "plano grátis: até 5 cortes" in session.message()
     session.plan_limit_reached = session.ending = True
     assert session.message().startswith("Seus 5 cortes grátis desta live")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_moments_chosen_before_kortes_closed_still_become_cuts(config, tmp_path, stopped):
+    """The live ended (or was stopped) while the app was closed: only its queue is finished."""
+    folder = live_dir("task-back")
+    (folder / "archive").mkdir(parents=True)
+    (folder / "archive" / "clip-001.mkv").write_bytes(b"video")
+    clip = {"start": 10.0, "end": 40.0, "score": 8, "title": "Bom"}
+    segment = {"start_time": "00:10", "end_time": "00:40", "hook_title": "Bom"}
+    (folder / "state.json").write_text(json.dumps({
+        "clock": 300.0, "looked_until": 200.0, "transcribed_until": 300.0,
+        "clips": [
+            {"n": 1, "status": "rendering", "archive": "clip-001.mkv", "segment": segment, **clip},
+            {"n": 2, "status": "queued", "archive": "clip-002.mkv", "segment": segment, **clip},
+            {"n": 3, "status": "ready", **clip},
+        ],
+    }))
+
+    class Hooks(FakeHooks):
+        async def probe(self):
+            self.probes += 1
+            return None
+
+        async def control(self):
+            return "stop" if stopped else None
+
+        async def render(self, segment, index, webcam_region, voice_energy):
+            self.rendered.append(segment)
+            return {"path": "x"}
+
+        async def save_clip(self, info, order):
+            self.saved.append(order)
+            return "c"
+
+        async def progress(self, message):
+            return True
+
+    hooks = Hooks(tmp_path / "none.ts")
+    result = await LiveSession("task-back", LiveOptions(output_format="original"), hooks, poll_seconds=0.01).run()
+    assert result["status"] == "completed" and result["clips"] == 2 and hooks.saved == [1]
+    assert hooks.probes == (0 if stopped else 1) and hooks.prompts == []
+    statuses = [c["status"] for c in json.loads((folder / "state.json").read_text())["clips"]]
+    assert statuses == ["ready", "missed", "ready"]

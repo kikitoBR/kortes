@@ -3,7 +3,7 @@ import { errorResponse, json } from "@/lib/http";
 import { customerFrom } from "@/lib/license";
 import { notifyNewMessage } from "@/lib/notify";
 import { CATEGORIES, isCategory, MESSAGE_MAX, subjectFrom } from "@/lib/support";
-import { cleanBody, threadsFor, underRateLimit } from "./thread";
+import { cleanBody, ownerOf, threadsFor, underRateLimit } from "./thread";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +12,7 @@ export async function GET(request: Request) {
   try {
     const customer = await customerFrom(request);
     const sql = await db();
-    return json({ threads: await threadsFor(sql, customer.hash) });
+    return json({ threads: await threadsFor(sql, await ownerOf(sql, customer.hash)) });
   } catch (error) {
     return errorResponse(error);
   }
@@ -29,12 +29,13 @@ export async function POST(request: Request) {
     const contact = typeof input?.contact === "string" ? input.contact.trim().slice(0, 200) : "";
 
     const sql = await db();
-    if (!(await underRateLimit(sql, customer.hash))) {
+    const owner = await ownerOf(sql, customer.hash);
+    if (!(await underRateLimit(sql, owner))) {
       return json({ detail: "Muitas mensagens em pouco tempo. Tente de novo daqui a pouco." }, 429);
     }
     const [thread] = await sql`
-      INSERT INTO support_threads (license_hash, license_name, device, app_version, category, subject, contact)
-      VALUES (${customer.hash}, ${customer.name}, ${customer.device}, ${customer.version},
+      INSERT INTO support_threads (license_hash, account_id, license_name, device, app_version, category, subject, contact)
+      VALUES (${customer.hash}, ${owner.accountId}, ${customer.name}, ${customer.device}, ${customer.version},
               ${input!.category as string}, ${subjectFrom(body)}, ${contact})
       RETURNING id`;
     await sql`INSERT INTO support_messages (thread_id, author, body) VALUES (${thread.id}, 'customer', ${body})`;
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
       threadId: thread.id as string,
       isNew: true,
     });
-    return json({ threads: await threadsFor(sql, customer.hash), id: thread.id }, 201);
+    return json({ threads: await threadsFor(sql, owner), id: thread.id }, 201);
   } catch (error) {
     return errorResponse(error);
   }

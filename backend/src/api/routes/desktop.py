@@ -348,6 +348,35 @@ def _schedule_payload(item: dict) -> dict:
     }
 
 
+@router.get("/activity")
+async def get_activity(db: AsyncSession = Depends(get_db)):
+    """For the Kortes window (Electron): what closing the program or letting the PC sleep
+    would interrupt. Only counts, and the backend listens on this PC alone: no sign-in."""
+    from datetime import datetime
+
+    from sqlalchemy import text
+
+    from ...repositories.live_schedule_repository import LiveScheduleRepository
+    from ...services.live_schedule import within_hours
+
+    row = (
+        await db.execute(
+            text(
+                "SELECT COUNT(*) FILTER (WHERE s.type = 'live') AS lives, "
+                "COUNT(*) FILTER (WHERE s.type IS DISTINCT FROM 'live') AS videos "
+                "FROM tasks t LEFT JOIN sources s ON s.id = t.source_id "
+                "WHERE t.status IN ('queued', 'processing')"
+            )
+        )
+    ).one()
+    hour = datetime.now().hour
+    watching = [
+        item for item in await LiveScheduleRepository.active(db)
+        if within_hours(item["hours_from"], item["hours_to"], hour)
+    ]
+    return {"lives": row.lives, "videos": row.videos, "watching": len(watching)}
+
+
 @router.get("/lives")
 async def list_live_schedules(request: Request, db: AsyncSession = Depends(get_db)):
     from ...repositories.live_schedule_repository import LiveScheduleRepository

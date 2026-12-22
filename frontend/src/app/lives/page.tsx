@@ -204,7 +204,7 @@ export default function LivesPage() {
       <h1 className="font-display text-3xl font-bold tracking-tight">Lives agendadas</h1>
       <p className="mt-1 text-sm text-muted-foreground">
         Quando um destes canais entrar ao vivo, o Kortes começa a cortar sozinho. O computador precisa estar ligado e o
-        Kortes aberto (pode ficar minimizado).
+        Kortes aberto (pode ficar minimizado); enquanto ele confere os canais, o Windows não entra em suspensão sozinho.
       </p>
 
       <form onSubmit={add} className="mt-8 space-y-4 rounded-2xl border bg-background p-5">

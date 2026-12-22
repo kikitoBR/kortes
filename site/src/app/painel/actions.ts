@@ -1,10 +1,11 @@
 "use server";
 
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createSessionValue, isValidSession, passwordMatches, SESSION_COOKIE, SESSION_DAYS } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { clientIp, underLimit } from "@/lib/rate-limit";
 import { isValidHref, MESSAGE_MAX } from "@/lib/support";
 
 async function requireAdmin() {
@@ -16,6 +17,10 @@ const text = (form: FormData, name: string) => String(form.get(name) ?? "").trim
 const isId = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
 
 export async function login(form: FormData) {
+  // A database that is down must not lock the owner out of the page that says so.
+  const ip = clientIp(await headers());
+  const allowed = await db().then((sql) => underLimit(sql, `painel:${ip}`, 10, 900)).catch(() => true);
+  if (!allowed) redirect("/painel/entrar?erro=muitas");
   if (!(await passwordMatches(text(form, "password")))) {
     await new Promise((resolve) => setTimeout(resolve, 800));
     redirect("/painel/entrar?erro=1");

@@ -1,4 +1,4 @@
-import { AccountError, accountFromRequest, claimClip, sha256 } from "@/lib/accounts";
+import { AccountError, accountFromRequest, claimClip, keepLicenseInStep, sha256 } from "@/lib/accounts";
 import { db } from "@/lib/db";
 import { errorResponse, json } from "@/lib/http";
 import { customerFrom } from "@/lib/license";
@@ -14,6 +14,8 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => ({}))) as { source?: unknown; kind?: unknown; title?: unknown };
     const source = String(body.source ?? "").trim();
     if (!source) throw new AccountError("Vídeo sem identificação.");
+    // Before the AI is used: a buyer must not start with the free plan's AI limit.
+    await keepLicenseInStep(sql, account);
     return json(await claimClip(sql, account, device, source, {
       kind: String(body.kind ?? ""),
       title: String(body.title ?? ""),

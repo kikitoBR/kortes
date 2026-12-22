@@ -173,6 +173,14 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   `LIVE_NOT_ON_AIR` (yt-dlp's "not currently live" is mapped to it, `capture.looks_offline`). The app shell polls the
   list and shows a toast/Windows notice when a scheduled live starts (`LiveScheduleWatcher`). "Abrir o Kortes junto
   com o Windows" (`kortesDesktop.get/setOpenAtLogin`, Electron login item with `--kortes-startup`: starts minimized).
+- **Closing and reopening** (`services/desktop_recovery.py`, run by the backend at startup): the app's Redis keeps
+  nothing on disk, so tasks still "processing" go back to the queue (`enqueue_task_again`, at most 3 times), a live
+  finishes the moments it had already chosen (`LiveSession.requeue_unfinished`), and an interrupted "Aplicar a todos"
+  is closed. A scheduled live whose task ended in error is resumed (`resume_task_by_id`) while it is still on air.
+  `GET /desktop/activity` (counts, no sign-in) lets Electron keep the PC awake and warn before closing or updating.
+- **Free cuts never get lost:** a settle the site did not take waits in `pending_settlements` and the worker sends it
+  again every 5 min. Once the account is Pro, old free tasks render without the mark (`watermark_removable`). A new
+  video needs 3 GB free on the disk; a live stops recording under 1 GB.
 - The app's version (`KORTES_APP_VERSION`, `GET /desktop/version`) shows in Configurações and the sidebar.
 - Videos up to 10 h (`MAX_VIDEO_DURATION` defaults to 36000 in desktop mode).
 - **Installer** (`desktop/build/installer.nsh`, electron-builder's `customCheckAppRunning`/`customRemoveFiles` hooks):

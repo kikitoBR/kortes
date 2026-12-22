@@ -158,6 +158,19 @@ CREATE TABLE IF NOT EXISTS cut_jobs (
 CREATE INDEX IF NOT EXISTS cut_jobs_account ON cut_jobs (account_id, created_at DESC);
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS app_version text NOT NULL DEFAULT '';
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS last_seen_at timestamptz;
+-- What the license server was last told (NULL = never confirmed): when it differs from
+-- the account's plan, the next call from the app tells it again (keepLicenseInStep).
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS license_pro boolean;
+-- Conversations belong to the account: its license key changes on every sign-in.
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS account_id uuid REFERENCES accounts(id) ON DELETE SET NULL;
+UPDATE support_threads t SET account_id = a.id FROM accounts a
+  WHERE t.account_id IS NULL AND (t.license_hash = a.license_hash OR lower(t.license_name) = a.email);
+CREATE INDEX IF NOT EXISTS support_threads_account ON support_threads (account_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key text PRIMARY KEY,
+  hits integer NOT NULL DEFAULT 0,
+  resets_at timestamptz NOT NULL
+);
 `;
 
 /** The database, with its tables created on first use (no migration step to run). */

@@ -486,6 +486,7 @@ class LiveSession:
             record["status"] = "failed"
             return
         add_archive_entry(self.task_id, archive, pieces[0].start, pieces[-1].end)
+        record["archive"] = archive.name
         hook_start, hook_end = parse_label(moment.hook_start_time), parse_label(moment.hook_end_time)
         teaser = hook_start is not None and hook_end is not None and start <= hook_start < hook_end <= end
         segment = {
@@ -505,7 +506,20 @@ class LiveSession:
             "hook_end_time": label(hook_end) if teaser else None,
         }
         logger.info("Live %s: moment %d %s-%s (score %d) queued", self.task_id, number, segment["start_time"], segment["end_time"], moment.score)
+        record["segment"] = segment  # a restart renders it from here (requeue_unfinished)
         await self.renders.put((record, segment, archive))
+
+    def requeue_unfinished(self) -> None:
+        """Moments chosen before the app or the worker went away still become cuts."""
+        for record in self.state["clips"]:
+            if record.get("status") not in {"queued", "rendering"}:
+                continue
+            archive = self.archive_dir / str(record.get("archive") or "")
+            if record.get("segment") and record.get("archive") and archive.exists():
+                record["status"] = "queued"
+                self.renders.put_nowait((record, record["segment"], archive))
+            else:
+                record["status"] = "missed"
 
     # ----- rendering ------------------------------------------------------------------
     async def render_loop(self) -> None:
@@ -619,10 +633,18 @@ class LiveSession:
         # whatever was cut from them.
         for leftover in self.pieces_dir.glob("*.ts"):
             leftover.unlink(missing_ok=True)
-        if not await self.connect():
-            self.state["finished"] = True
-            self.save()
-            return {"status": "not_live", "clips": self.ready_clips}
+        self.requeue_unfinished()
+        if self.state["clock"] and await self.hooks.control() in {"stop", "stop_now"}:
+            self.stopped_by_user = True  # stopped before the restart: only finish the queue
+        if self.stopped_by_user or not await self.connect():
+            if not self.state["clock"]:
+                self.state["finished"] = True
+                self.save()
+                return {"status": "not_live", "clips": self.ready_clips}
+            # It ended while Kortes was closed: finish the cuts already chosen. The
+            # video of anything not looked at yet is gone.
+            self.ending = True
+            self.state["looked_until"] = max(float(self.state["looked_until"]), self.transcribed_until)
         self.render_task = asyncio.create_task(self.render_loop())
         try:
             while not self.cancelled:

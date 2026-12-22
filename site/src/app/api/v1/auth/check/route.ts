@@ -1,6 +1,7 @@
 import { accountByEmail, AccountError, normalizeEmail, validEmail } from "@/lib/accounts";
 import { db } from "@/lib/db";
 import { errorResponse, json } from "@/lib/http";
+import { clientIp, requireUnderLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,9 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => ({}))) as { email?: unknown };
     const email = normalizeEmail(body.email);
     if (!validEmail(email)) throw new AccountError("Digite um e-mail válido.");
-    const account = await accountByEmail(await db(), email);
+    const sql = await db();
+    await requireUnderLimit(sql, `check:${clientIp(request.headers)}`, 40, 900);
+    const account = await accountByEmail(sql, email);
     const next = !account ? "new" : account.password_hash ? "password" : "first";
     return json({ next });
   } catch (error) {

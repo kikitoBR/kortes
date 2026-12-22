@@ -600,11 +600,13 @@ async def create_task_for_user(
         free_clips = 0
         cut_job = None
         if runtime_config.desktop:
-            from ...desktop import SetupError, claim_free_clip
+            from ...desktop import SetupError, claim_free_clip, require_free_disk
 
             try:
+                require_free_disk(runtime_config.temp_dir)
                 claim = await claim_free_clip(
-                    runtime_config.kortes_site_url, raw_source["url"], source_type, source_title or ""
+                    runtime_config.kortes_site_url, raw_source["url"], source_type, source_title or "",
+                    stream_id=getattr(live_stream, "stream_id", None),
                 )
             except SetupError as exc:
                 raise HTTPException(
@@ -619,18 +621,25 @@ async def create_task_for_user(
         ):
             await billing_service.assert_can_create_task(user_id)
             # Create task
-            task_id = await task_service.create_task_with_source(
-                user_id=user_id,
-                url=raw_source["url"],
-                title=source_title,
-                font_family=font_family,
-                font_size=font_size,
-                font_color=font_color,
-                caption_template=caption_template,
-                include_broll=include_broll,
-                processing_mode=processing_mode,
-                source_type=source_type if source_type == "live" else None,
-            )
+            try:
+                task_id = await task_service.create_task_with_source(
+                    user_id=user_id,
+                    url=raw_source["url"],
+                    title=source_title,
+                    font_family=font_family,
+                    font_size=font_size,
+                    font_color=font_color,
+                    caption_template=caption_template,
+                    include_broll=include_broll,
+                    processing_mode=processing_mode,
+                    source_type=source_type if source_type == "live" else None,
+                )
+            except Exception:
+                if free_claim or cut_job:
+                    from ...desktop import release_free_clip
+
+                    await release_free_clip(runtime_config.kortes_site_url, free_claim or "", cut_job)
+                raise
 
             live_options = {
                 "output_format": output_format,
@@ -729,7 +738,7 @@ async def create_task_for_user(
             except Exception:
                 await task_service.task_repo.update_task_status(
                     db, task_id, "error", progress=0,
-                    progress_message="Unable to queue processing. Please retry this generation.",
+                    progress_message="Não deu para colocar na fila. Clique em Retomar para tentar de novo.",
                     expected_statuses=["queued"],
                 )
                 if free_claim or cut_job:
@@ -757,7 +766,7 @@ async def create_task_for_user(
             status_code=402,
             detail={
                 "code": "SUBSCRIPTION_REQUIRED",
-                "message": e.summary.get("reason") or "Choose a paid plan to process videos.",
+                "message": e.summary.get("reason") or "Escolha um plano pago para processar vídeos.",
                 "billing": jsonable_encoder(e.summary),
             },
         )
@@ -1101,6 +1110,12 @@ async def delete_task(
         # Delete clips and task. An edit that re-renders every clip ("apply to
         # all") holds the task's row lock for minutes; wait briefly, then say so
         # instead of leaving the delete spinning until it ends.
+        # Deleted while it was being cut: the worker finds no task left to settle.
+        unfinished = (
+            await _load_task_source_metadata(task_id, db=db)
+            if get_config().desktop and task["status"] in {"queued", "processing"}
+            else {}
+        )
         await db.execute(text(f"SET LOCAL lock_timeout = '{DELETE_LOCK_WAIT}'"))
         try:
             await task_service.delete_task(task_id)
@@ -1120,6 +1135,12 @@ async def delete_task(
             if await task_service.task_repo.get_task_by_id(db, task_id):
                 raise
 
+        if unfinished.get("free_source") or unfinished.get("cut_job"):
+            from ...desktop import settle_task_free_cuts
+
+            await settle_task_free_cuts(
+                task_id, clips=len(task.get("generated_clips_ids") or []), metadata=unfinished
+            )
         return {"message": "Tarefa excluída"}
 
     except HTTPException:
@@ -1478,6 +1499,10 @@ async def apply_task_settings(
                     "caption_template": caption_template,
                     "cleanup_settings": cleanup_settings,
                     "recompute_cleanup": recompute_cleanup,
+                    # On a paid plan now: these renders carry no mark, so the task forgets it.
+                    "remove_watermark": (await task_service._load_task_source_settings(task_id)).get(
+                        "watermark_removable", False
+                    ),
                 },
             )
             if regenerating:
@@ -1688,7 +1713,7 @@ async def cancel_task(
             task_id,
             "cancelled",
             progress=0,
-            progress_message="Cancelled by user",
+            progress_message="Cancelado por você.",
             expected_statuses=["queued", "processing"],
         )
 
@@ -1761,147 +1786,8 @@ async def resume_task(
 ):
     """Resume a cancelled or errored task by enqueueing a new worker job."""
     try:
-        task_service = TaskService(db)
-        task = await _require_task_owner(request, task_service, db, task_id)
-
-        async with task_run_guard(db, task_id):
-            task = await task_service.task_repo.get_task_by_id(db, task_id)
-            if task.get("status") == "queued":
-                return {"message": "A tarefa já está na fila"}
-            if task.get("status") not in ["cancelled", "error"]:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Só tarefas canceladas, com erro ou na fila podem ser retomadas",
-                )
-
-            source_url = task.get("source_url")
-            source_type = task.get("source_type")
-            output_format = "vertical"
-            add_subtitles = True
-
-            metadata = await _load_task_source_metadata(task_id, db=db)
-            if not source_url:
-                source_url = metadata.get("url")
-            if not source_type:
-                source_type = metadata.get("source_type")
-            of = metadata.get("output_format", output_format)
-            if of in VALID_OUTPUT_FORMATS:
-                output_format = of
-            asub = metadata.get("add_subtitles", add_subtitles)
-            if isinstance(asub, bool):
-                add_subtitles = asub
-            cleanup_settings = normalize_clip_cleanup_settings(
-                metadata.get("cut_long_pauses"),
-                metadata.get("pause_threshold_ms"),
-                metadata.get("remove_filler_words"),
-                metadata.get("filtered_words"),
-            )
-            clip_duration = metadata.get("clip_duration", "auto")
-            if clip_duration not in {"short", "medium", "long", "auto"}:
-                clip_duration = "auto"
-
-            if not source_url or not source_type:
-                raise HTTPException(status_code=400, detail="O link de origem da tarefa está ausente")
-
-            # Kortes Desktop free plan: a cancelled video gave its unused cuts back,
-            # so going on reserves again (the same video already counted passes).
-            if get_config().desktop and metadata.get("free_source"):
-                from ...desktop import SetupError, claim_free_clip
-
-                try:
-                    claim = await claim_free_clip(get_config().kortes_site_url, source_url, source_type)
-                    if not claim["pro"]:
-                        metadata["free_clips"] = claim["clips"]
-                        metadata["free_source"] = claim["source"]
-                    if claim.get("job"):
-                        metadata["cut_job"] = claim["job"]
-                except SetupError as exc:
-                    if exc.code != "same_source":
-                        raise HTTPException(
-                            status_code=exc.status if exc.status in (401, 402, 403) else 400, detail=exc.message
-                        )
-                await _save_task_source_metadata(task_id, metadata, db=db)
-
-            async with generation_allowance_guard(
-                db, task["user_id"], enabled=get_config().monetization_enabled
-            ):
-                await BillingService(db).assert_can_resume_task(task["user_id"], task_id)
-
-                runtime_config = get_config()
-                redis_client = redis.Redis(
-                    host=runtime_config.redis_host,
-                    port=runtime_config.redis_port,
-                    password=runtime_config.redis_password,
-                    decode_responses=True,
-                )
-                try:
-                    await redis_client.delete(f"task_cancel:{task_id}", f"live_stop:{task_id}")
-                finally:
-                    await redis_client.aclose()
-
-                if source_type == "live":
-                    # Only a stream still on air can be picked up again.
-                    await _detect_live_stream(source_url, requested=True)
-                    await task_service.task_repo.update_task_status(
-                        db, task_id, "queued", progress=0, progress_message="Voltando para a live...",
-                    )
-                    processing_job_id = f"{task_id}:{secrets.token_hex(16)}"
-                    metadata["processing_job_id"] = processing_job_id
-                    metadata.pop("live_stop_requested", None)
-                    await _save_task_source_metadata(task_id, metadata, db=db)
-                    job_id = await _enqueue_live_job(
-                        task_id, source_url, task["user_id"], processing_job_id,
-                        title=metadata.get("live_title") or task.get("source_title") or "Live",
-                        processing_mode=metadata.get("live_processing_mode") or "fast",
-                        options=metadata.get("live_options") or {},
-                    )
-                    return {"message": "Voltando a cortar a live", "job_id": job_id}
-
-                await task_service.task_repo.update_task_status(
-                    db,
-                    task_id,
-                    "queued",
-                    progress=0,
-                    progress_message="Re-queued by user",
-                )
-
-                processing_mode = (
-                    task.get("processing_mode") or runtime_config.default_processing_mode
-                )
-
-                try:
-                    processing_job_id = f"{task_id}:{secrets.token_hex(16)}"
-                    metadata["processing_job_id"] = processing_job_id
-                    await _save_task_source_metadata(task_id, metadata, db=db)
-                    job_id = await JobQueue.enqueue_processing_job(
-                        "process_video_task",
-                        processing_mode,
-                        task_id,
-                        source_url,
-                        source_type,
-                        task["user_id"],
-                        task.get("font_family"),
-                        task.get("font_size"),
-                        task.get("font_color"),
-                        task.get("caption_template") or "default",
-                        processing_mode,
-                        output_format,
-                        add_subtitles,
-                        cleanup_settings,
-                        clip_duration,
-                        normalize_webcam_region(metadata.get("webcam_region")),
-                        metadata.get("hook_intro") if isinstance(metadata.get("hook_intro"), bool) else None,
-                        _job_id=processing_job_id,
-                    )
-                except Exception:
-                    await task_service.task_repo.update_task_status(
-                        db, task_id, task["status"],
-                        progress_message="Could not enqueue resume. Please retry.",
-                        expected_statuses=["queued"],
-                    )
-                    raise
-
-                return {"message": "Tarefa retomada", "job_id": job_id}
+        await _require_task_owner(request, TaskService(db), db, task_id)
+        return await resume_task_by_id(db, task_id)
     except GenerationAllowanceBusy as e:
         raise HTTPException(status_code=409, detail=str(e), headers={"Retry-After": "1"})
     except BillingLimitExceeded as e:
@@ -1920,6 +1806,163 @@ async def resume_task(
     except Exception as e:
         logger.error(f"Error resuming task: {e}")
         raise HTTPException(status_code=500, detail=f"Erro ao retomar a tarefa: {str(e)}")
+
+
+async def _claim_again(db: AsyncSession, task_id: str, source_url: str, source_type: str, metadata: Dict[str, Any]) -> None:
+    """Kortes Desktop free plan: a cancelled video gave its unused cuts back, so going on
+    reserves again (the same video already counted passes). ``metadata`` is updated."""
+    from ...desktop import SetupError, claim_free_clip
+
+    live_options = metadata.get("live_options")
+    try:
+        claim = await claim_free_clip(
+            get_config().kortes_site_url, source_url, source_type,
+            metadata.get("live_title") or "", key=metadata["free_source"],
+        )
+    except SetupError as exc:
+        if exc.code == "same_source":
+            return
+        raise HTTPException(
+            status_code=exc.status if exc.status in (401, 402, 403) else 400, detail=exc.message
+        )
+    if claim.get("job"):
+        metadata["cut_job"] = claim["job"]
+    if claim["pro"]:
+        # On a paid plan now: no mark and no limit from here on.
+        for key in ("watermark", "free_source", "free_clips"):
+            metadata.pop(key, None)
+        await TaskRepository.remove_source_metadata(db, task_id, ["watermark", "free_source", "free_clips"])
+        if isinstance(live_options, dict):
+            live_options.pop("watermark", None)
+            live_options.pop("max_clips", None)
+    else:
+        metadata["free_clips"] = claim["clips"]
+        if isinstance(live_options, dict):
+            live_options["max_clips"] = claim["clips"]
+    await _save_task_source_metadata(task_id, metadata, db=db)
+
+
+async def resume_task_by_id(db: AsyncSession, task_id: str) -> Dict[str, Any]:
+    """Resume a cancelled or errored task ("Retomar", and a scheduled live that failed)."""
+    task_service = TaskService(db)
+    async with task_run_guard(db, task_id):
+        task = await task_service.task_repo.get_task_by_id(db, task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Tarefa não encontrada")
+        if task.get("status") == "queued":
+            return {"message": "A tarefa já está na fila"}
+        if task.get("status") not in ["cancelled", "error"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Só tarefas canceladas, com erro ou na fila podem ser retomadas",
+            )
+
+        metadata = await _load_task_source_metadata(task_id, db=db)
+        source_url = task.get("source_url") or metadata.get("url")
+        source_type = task.get("source_type") or metadata.get("source_type")
+        if not source_url or not source_type:
+            raise HTTPException(status_code=400, detail="O link de origem da tarefa está ausente")
+        if source_type == "live":
+            # Only a stream still on air can be picked up again (asked before any free cut is reserved).
+            await _detect_live_stream(source_url, requested=True)
+
+        claimed = bool(get_config().desktop and metadata.get("free_source"))
+        if claimed:
+            await _claim_again(db, task_id, source_url, source_type, metadata)
+
+        async with generation_allowance_guard(
+            db, task["user_id"], enabled=get_config().monetization_enabled
+        ):
+            await BillingService(db).assert_can_resume_task(task["user_id"], task_id)
+
+            runtime_config = get_config()
+            redis_client = redis.Redis(
+                host=runtime_config.redis_host,
+                port=runtime_config.redis_port,
+                password=runtime_config.redis_password,
+                decode_responses=True,
+            )
+            try:
+                await redis_client.delete(f"task_cancel:{task_id}", f"live_stop:{task_id}")
+            finally:
+                await redis_client.aclose()
+            await TaskRepository.remove_source_metadata(db, task_id, ["live_stop_requested"])
+            metadata.pop("live_stop_requested", None)
+
+            try:
+                job_id = await enqueue_task_again(
+                    db, {**task, "source_url": source_url, "source_type": source_type}, metadata,
+                    "Voltando para a live..." if source_type == "live" else "De volta para a fila...",
+                )
+            except Exception:
+                await task_service.task_repo.update_task_status(
+                    db, task_id, task["status"],
+                    progress_message="Não deu para retomar. Tente de novo.",
+                    expected_statuses=["queued"],
+                )
+                if claimed:
+                    from ...desktop import settle_task_free_cuts
+
+                    await settle_task_free_cuts(task_id)
+                raise
+            return {
+                "message": "Voltando a cortar a live" if source_type == "live" else "Tarefa retomada",
+                "job_id": job_id,
+            }
+
+
+async def enqueue_task_again(
+    db: AsyncSession, task: Dict[str, Any], metadata: Dict[str, Any], message: str
+) -> str:
+    """Put a task back in the queue with its saved options and a new worker job."""
+    task_id = task["id"]
+    runtime_config = get_config()
+    processing_job_id = f"{task_id}:{secrets.token_hex(16)}"
+    metadata["processing_job_id"] = processing_job_id
+    await TaskRepository.update_task_status(db, task_id, "queued", progress=0, progress_message=message)
+    await _save_task_source_metadata(task_id, metadata, db=db)
+
+    if task["source_type"] == "live":
+        return await _enqueue_live_job(
+            task_id, task["source_url"], task["user_id"], processing_job_id,
+            title=metadata.get("live_title") or task.get("source_title") or "Live",
+            processing_mode=metadata.get("live_processing_mode") or "fast",
+            options=metadata.get("live_options") or {},
+        )
+
+    output_format = metadata.get("output_format")
+    if output_format not in VALID_OUTPUT_FORMATS:
+        output_format = "vertical"
+    add_subtitles = metadata.get("add_subtitles")
+    clip_duration = metadata.get("clip_duration", "auto")
+    if clip_duration not in {"short", "medium", "long", "auto"}:
+        clip_duration = "auto"
+    processing_mode = task.get("processing_mode") or runtime_config.default_processing_mode
+    return await JobQueue.enqueue_processing_job(
+        "process_video_task",
+        processing_mode,
+        task_id,
+        task["source_url"],
+        task["source_type"],
+        task["user_id"],
+        task.get("font_family"),
+        task.get("font_size"),
+        task.get("font_color"),
+        task.get("caption_template") or "default",
+        processing_mode,
+        output_format,
+        add_subtitles if isinstance(add_subtitles, bool) else True,
+        normalize_clip_cleanup_settings(
+            metadata.get("cut_long_pauses"),
+            metadata.get("pause_threshold_ms"),
+            metadata.get("remove_filler_words"),
+            metadata.get("filtered_words"),
+        ),
+        clip_duration,
+        normalize_webcam_region(metadata.get("webcam_region")),
+        metadata.get("hook_intro") if isinstance(metadata.get("hook_intro"), bool) else None,
+        _job_id=processing_job_id,
+    )
 
 
 @router.get("/dead-letter/list")

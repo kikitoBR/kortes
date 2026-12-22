@@ -29,7 +29,7 @@ As tabelas são criadas sozinhas na primeira chamada (não há migração para r
 
 - **Login no app:** e-mail e senha (`/api/v1/auth/login|signup|set-password|logout`, `GET /api/v1/account`).
   Quem compra na Kirvano já tem conta sem senha: no primeiro login o app pede para criar a senha.
-  Sem confirmação por e-mail.
+  Sem confirmação por e-mail. Tentativas de login, cadastro, senha e painel têm limite (`src/lib/rate-limit.ts`).
 - **1 computador por conta:** o primeiro login prende a conta ao PC (`x-kortes-device`, o MachineGuid do
   Windows com hash). Outro PC é recusado até você clicar em "Liberar troca de PC" no painel.
 - **A chave da IA vem da conta:** cada conta tem uma licença `kl_` no servidor de licenças, criada e trocada
@@ -59,7 +59,8 @@ da página de planos. Imagens do checkout em `public/checkout/` (logo, logo bran
   renovação → cria a conta pelo e-mail do comprador (se não existir) e dá o Pro até `plan.next_charge_date`
   (vitalício na compra de preço único); troca de plano → o novo plano; reembolso, chargeback ou devolução →
   volta ao grátis (a não ser que seja de outro plano: reembolsar um mensal antigo não tira um vitalício);
-  assinatura vencida → o Pro acaba em 3 dias; cancelada → vale até a data já paga. O plano nunca desce.
+  compra aprovada também manda o e-mail de boas-vindas (se o envio de e-mails estiver configurado);
+  assinatura vencida → o Pro acaba em 3 dias (a não ser que outro plano já esteja pago para depois); cancelada → vale até a data já paga. O plano nunca desce.
   A Kirvano não reenvia sozinha, mas o reenvio manual repete o JSON: `sale_id` + evento + número da cobrança já
   aplicado é ignorado. A chave da IA é atualizada depois da resposta (a Kirvano espera no máximo 5 s).
   `KIRVANO_PLANS` (`{"<offer_id>":"monthly|yearly|lifetime"}`) só é preciso se as ofertas fugirem disso.

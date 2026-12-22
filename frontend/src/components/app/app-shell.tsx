@@ -132,7 +132,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           aria-label="Buscar gerações"
         >
           <Search className="size-4 shrink-0" />
-          {!compact && <><span className="flex-1 text-left">Buscar</span><Kbd>⌘K</Kbd></>}
+          {!compact && <><span className="flex-1 text-left">Buscar</span><Kbd>{isDesktop ? "Ctrl K" : "⌘K"}</Kbd></>}
         </button>
 
         <div className="mt-auto w-full space-y-2 pb-3">

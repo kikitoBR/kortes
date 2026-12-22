@@ -28,6 +28,7 @@ export type Account = {
   status: "active" | "blocked";
   device: string;
   license_id: string;
+  license_pro?: boolean | null;
   source: string;
   notes: string;
   created_at: Date;
@@ -178,20 +179,20 @@ export async function claimClip(sql: postgres.Sql, account: Account, device: str
 /**
  * The video or live is done: keep only the cuts it made, the rest go back to the
  * balance. None made gives the video back too (it can be tried again). Only for a
- * recent reservation, never an old one.
+ * recent reservation, never an old one (a week: the app retries when it was offline).
  */
 export async function settleClips(sql: postgres.Sql, device: string, sourceKey: string, made: number) {
   const key = sourceKey.slice(0, 200);
   const count = Math.max(0, Math.floor(Number(made) || 0));
   if (count === 0) {
-    await sql`DELETE FROM free_clips WHERE device = ${device} AND source_key = ${key} AND created_at > now() - interval '1 day'`;
+    await sql`DELETE FROM free_clips WHERE device = ${device} AND source_key = ${key} AND created_at > now() - interval '7 days'`;
     return;
   }
   // What it really made (a resumed video can make more than its first run kept),
   // never more than one video's share.
   await sql`
     UPDATE free_clips SET clips = ${Math.min(count, FREE_CLIPS_PER_VIDEO)}
-    WHERE device = ${device} AND source_key = ${key} AND created_at > now() - interval '1 day'`;
+    WHERE device = ${device} AND source_key = ${key} AND created_at > now() - interval '7 days'`;
 }
 
 /** A logged video or live is done with `made` cuts (only the account's own jobs). */
@@ -248,7 +249,7 @@ export async function signIn(sql: postgres.Sql, account: Account, device: string
   await sql.begin(async (tx) => {
     await tx`
       UPDATE accounts SET device = ${device}, device_bound_at = COALESCE(device_bound_at, now()),
-        license_id = ${licenseId}, license_hash = ${sha256(licenseKey)}, last_login_at = now(), updated_at = now()
+        license_id = ${licenseId}, license_pro = ${pro}, license_hash = ${sha256(licenseKey)}, last_login_at = now(), updated_at = now()
       WHERE id = ${account.id}`;
     await tx`DELETE FROM account_sessions WHERE account_id = ${account.id}`;
     await tx`INSERT INTO account_sessions (token_hash, account_id, device) VALUES (${session.hash}, ${account.id}, ${device})`;
@@ -271,8 +272,24 @@ export async function setPlan(
   const [row] = await sql<Account[]>`
     UPDATE accounts SET plan = ${plan}, plan_until = ${plan === "lifetime" || plan === "free" ? null : until}, updated_at = now()
     WHERE id = ${accountId} RETURNING *`;
-  if (row?.license_id && options.syncLicense !== false) {
-    await syncLicense(row.license_id, { pro: isPro(row), blocked: row.status === "blocked" }).catch(() => {});
-  }
+  if (row && options.syncLicense !== false) await keepLicenseInStep(sql, row);
   return row;
+}
+
+/**
+ * Tell the license server the account's plan when it was last told something else: a
+ * sale whose update failed, or a plan that simply ran out. Never throws; what fails is
+ * tried again on the next call from the app.
+ */
+export async function keepLicenseInStep(sql: postgres.Sql, account: Account): Promise<boolean> {
+  const pro = isPro(account);
+  if (!account.license_id || account.license_pro === pro) return true;
+  try {
+    await syncLicense(account.license_id, { pro, blocked: account.status === "blocked" });
+    await sql`UPDATE accounts SET license_pro = ${pro} WHERE id = ${account.id}`;
+    return true;
+  } catch (error) {
+    console.error("[kortes] servidor de licenças não recebeu o plano", error instanceof Error ? error.message : error);
+    return false;
+  }
 }

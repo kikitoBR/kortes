@@ -1,6 +1,7 @@
 import { accountByEmail, AccountError, deviceFrom, hashPassword, signIn } from "@/lib/accounts";
 import { db } from "@/lib/db";
 import { errorResponse, json } from "@/lib/http";
+import { clientIp, requireUnderLimit } from "@/lib/rate-limit";
 import { checkPassword, credentials } from "../body";
 
 export const dynamic = "force-dynamic";
@@ -11,6 +12,7 @@ export async function POST(request: Request) {
     const { email, password, name } = await credentials(request);
     checkPassword(password);
     const sql = await db();
+    await requireUnderLimit(sql, `signup:${clientIp(request.headers)}`, 10, 3600);
     if (await accountByEmail(sql, email)) {
       throw new AccountError("Já existe uma conta com este e-mail. Entre com a sua senha.", 409, "exists");
     }

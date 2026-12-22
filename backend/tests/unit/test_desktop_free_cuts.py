@@ -21,6 +21,9 @@ def desktop_config(monkeypatch):
     set_config_override(None)
 
 
+site_request_kept = {}
+
+
 def _fake_task(monkeypatch, metadata, clip_ids):
     from src.repositories import task_repository
 
@@ -38,6 +41,13 @@ def _fake_task(monkeypatch, metadata, clip_ids):
     monkeypatch.setattr(task_repository.TaskRepository, "load_source_metadata", staticmethod(load_source_metadata))
     monkeypatch.setattr(task_repository.TaskRepository, "get_task_by_id", staticmethod(get_task_by_id))
     calls = []
+    kept = []
+
+    async def keep(payload):
+        kept.append(payload)
+
+    monkeypatch.setattr(desktop, "_keep_settlement", keep)
+    site_request_kept[id(calls)] = kept
 
     async def site_request(method, path, **kwargs):
         calls.append((path, kwargs.get("payload"), kwargs.get("license_key")))
@@ -84,7 +94,7 @@ async def test_every_plan_reports_its_cuts_to_the_job_log(desktop_config, monkey
 
 @pytest.mark.asyncio
 async def test_a_refused_settle_is_logged(desktop_config, monkeypatch, caplog):
-    _fake_task(monkeypatch, {"free_source": "yt:abc"}, ["c1"])
+    calls = _fake_task(monkeypatch, {"free_source": "yt:abc"}, ["c1"])
 
     async def refused(method, path, **kwargs):
         return 403, {"detail": "Esta conta está ativa em outro computador."}
@@ -92,4 +102,41 @@ async def test_a_refused_settle_is_logged(desktop_config, monkeypatch, caplog):
     monkeypatch.setattr(desktop, "site_request", refused)
     with caplog.at_level("WARNING"):
         await desktop.settle_task_free_cuts("task-6")
-    assert "refused to settle task task-6 (403)" in caplog.text
+    assert "refused to settle yt:abc (403)" in caplog.text
+    # The free cuts are not lost: the worker sends the count again later.
+    assert site_request_kept[id(calls)] == [{"source": "yt:abc", "clips": 1}]
+
+
+def test_each_broadcast_of_a_channel_is_its_own_free_live():
+    first = desktop.source_key("https://www.twitch.tv/canal", "live", "111")
+    assert first == "live:https://www.twitch.tv/canal:111"
+    assert desktop.source_key("https://www.twitch.tv/canal", "live", "222") != first
+
+
+@pytest.mark.asyncio
+async def test_a_full_disk_refuses_a_new_video(monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop, "free_disk_bytes", lambda folder: 1_500_000_000)
+    with pytest.raises(desktop.SetupError, match="1,4 GB livres"):
+        desktop.require_free_disk(str(tmp_path))
+    monkeypatch.setattr(desktop, "free_disk_bytes", lambda folder: 50 * 1024**3)
+    desktop.require_free_disk(str(tmp_path))
+
+
+@pytest.mark.asyncio
+async def test_the_mark_goes_away_once_the_account_is_pro(desktop_config, monkeypatch):
+    from src.services.task_service import TaskService
+
+    async def load(db, task_id):
+        return {"watermark": True, "free_clips": 5}
+
+    service = TaskService(db=object())
+    service.config = desktop_config
+    monkeypatch.setattr(service.task_repo, "load_source_metadata", load)
+    for pro in (False, True):
+        async def account_is_pro(pro=pro):
+            return pro
+
+        monkeypatch.setattr(desktop, "account_is_pro", account_is_pro)
+        settings = await service._load_task_source_settings("task-1")
+        assert (settings["watermark"], settings["watermark_removable"]) == (not pro, pro)
+        assert settings["free_clips"] == (None if pro else 5)

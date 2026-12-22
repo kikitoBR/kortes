@@ -1,7 +1,7 @@
 // Kortes Desktop: a window around the local Kortes. Starts the services, shows
 // the app, checks for updates, and shuts everything down on exit.
 
-const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -18,6 +18,7 @@ let services = null;
 let quitting = false;
 
 const UPDATE_CHECK_HOURS = 4;
+const ACTIVITY_CHECK_SECONDS = 30;
 // Windows starts Kortes with this flag when "Abrir com o Windows" is on.
 const STARTUP_ARG = "--kortes-startup";
 
@@ -84,6 +85,82 @@ function setStatus(message) {
     .catch(() => {});
 }
 
+// ---------------------------------------------------------------- what is running
+/** {lives, videos, watching}: videos/lives being cut and scheduled channels being watched. */
+async function activity() {
+  const idle = { lives: 0, videos: 0, watching: 0 };
+  if (!services?.ports?.backend) return idle;
+  try {
+    const response = await fetch(`http://127.0.0.1:${services.ports.backend}/desktop/activity`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    return response.ok ? { ...idle, ...(await response.json()) } : idle;
+  } catch {
+    return idle;
+  }
+}
+
+/** What the person would interrupt, in words ("" when nothing is being cut). */
+function workInProgress({ lives, videos }) {
+  return [
+    lives ? (lives === 1 ? "uma live" : `${lives} lives`) : "",
+    videos ? (videos === 1 ? "um vídeo" : `${videos} vídeos`) : "",
+  ].filter(Boolean).join(" e ");
+}
+
+let blocker = null;
+
+/** The PC does not go to sleep by itself while something is cut or a channel is watched
+ * (the screen may still turn off). */
+async function keepAwake() {
+  const now = await activity();
+  const needed = now.lives + now.videos + now.watching > 0;
+  if (needed && blocker === null) {
+    blocker = powerSaveBlocker.start("prevent-app-suspension");
+    log("o computador não vai dormir enquanto o Kortes trabalha");
+  } else if (!needed && blocker !== null) {
+    powerSaveBlocker.stop(blocker);
+    blocker = null;
+    log("o computador pode dormir de novo");
+  }
+}
+
+/** Closing the window ends everything: say so when something would be interrupted. */
+function confirmClose(window) {
+  let asking = false;
+  window.on("close", (event) => {
+    if (quitting || !services) return;
+    event.preventDefault();
+    if (asking) return;
+    asking = true;
+    void (async () => {
+      const now = await activity();
+      const work = workInProgress(now);
+      let response = 1;
+      if (work || now.watching) {
+        ({ response } = await dialog.showMessageBox(window, {
+          type: "question",
+          buttons: ["Minimizar e continuar", "Fechar o Kortes", "Cancelar"],
+          defaultId: 0,
+          cancelId: 2,
+          title: "Fechar o Kortes?",
+          message: work
+            ? `O Kortes está cortando ${work}. Fechar agora interrompe o trabalho.`
+            : "Com o Kortes fechado, as lives agendadas não são cortadas.",
+          detail: work
+            ? "Ele continua de onde parou quando você abrir de novo, mas o que acontecer na live enquanto estiver fechado se perde."
+            : "Minimizado, ele continua conferindo os seus canais.",
+        }));
+      }
+      asking = false;
+      if (response === 0) window.minimize();
+      if (response === 1) app.quit();
+    })();
+  });
+  // Windows is shutting down or signing out: never hold it with a question.
+  window.on("query-session-end", () => { quitting = true; });
+}
+
 function setupUpdates() {
   if (!app.isPackaged) return;
   let autoUpdater;
@@ -98,14 +175,17 @@ function setupUpdates() {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on("update-downloaded", async (info) => {
+    const work = workInProgress(await activity());
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: "info",
-      buttons: ["Reiniciar agora", "Depois"],
-      defaultId: 0,
+      buttons: ["Reiniciar agora", work ? "Quando eu fechar" : "Depois"],
+      defaultId: work ? 1 : 0,
       cancelId: 1,
       title: "Atualização pronta",
       message: `O Kortes ${info.version} está pronto para instalar.`,
-      detail: "Seus vídeos, clipes e a licença continuam como estão. Se escolher Depois, a atualização entra quando você fechar o Kortes.",
+      detail: work
+        ? `O Kortes está cortando ${work}. Reiniciar agora interrompe o trabalho, que continua quando ele abrir de novo. Se preferir, a atualização entra sozinha quando você fechar o Kortes.`
+        : "Seus vídeos, clipes e a licença continuam como estão. Se escolher Depois, a atualização entra quando você fechar o Kortes.",
     });
     if (response === 0) {
       quitting = true;
@@ -145,6 +225,7 @@ async function start() {
     log(`a página caiu (${details.reason}); recarregando`);
     if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
   });
+  confirmClose(mainWindow);
   // Opened with Windows ("Lives agendadas"): start minimized in the taskbar.
   if (process.argv.includes(STARTUP_ARG)) mainWindow.minimize();
   showSplash(mainWindow, "Abrindo o Kortes…");
@@ -193,6 +274,8 @@ async function start() {
     app.quit();
     return;
   }
+  void keepAwake();
+  setInterval(() => void keepAwake(), ACTIVITY_CHECK_SECONDS * 1000);
   setupUpdates();
 }
 

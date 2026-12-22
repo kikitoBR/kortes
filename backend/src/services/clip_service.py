@@ -677,14 +677,23 @@ class ClipEditingMixin:
         if not isinstance(add_subtitles, bool):
             add_subtitles = defaults["add_subtitles"]
 
+        marked = parsed.get("watermark") is True
+        upgraded = False
+        if marked and self.config.desktop:
+            from ..desktop import account_is_pro
+
+            upgraded = await account_is_pro()
+
         return {
             "output_format": output_format,
             "add_subtitles": add_subtitles,
             "webcam_region": normalize_webcam_region(parsed.get("webcam_region")),
             "hook_intro": parsed.get("hook_intro") if isinstance(parsed.get("hook_intro"), bool) else None,
-            # Kortes Desktop free plan: every render of this task carries the Kortes mark.
-            "watermark": parsed.get("watermark") is True,
-            "free_clips": parsed.get("free_clips") if isinstance(parsed.get("free_clips"), int) else None,
+            # Kortes Desktop free plan: every render of this task carries the Kortes mark,
+            # until the account is on a paid plan (then its old cuts can be remade clean).
+            "watermark": marked and not upgraded,
+            "watermark_removable": upgraded,
+            "free_clips": None if upgraded else parsed.get("free_clips") if isinstance(parsed.get("free_clips"), int) else None,
             "clip_count": normalize_clip_count(parsed.get("clip_count")),
             "strictness": parsed.get("strictness") if parsed.get("strictness") in {"more", "balanced", "best"} else "balanced",
             "title_overlay": parsed.get("title_overlay") is not False,

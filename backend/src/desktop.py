@@ -227,7 +227,7 @@ def account_token() -> Optional[str]:
     return get_cached_setting(ACCOUNT_TOKEN_SETTING)
 
 
-def source_key(url: str, source_type: str) -> str:
+def source_key(url: str, source_type: str, stream_id: Optional[str] = None) -> str:
     """What makes one video or live one free cut: the same source twice is refused."""
     import datetime
     import hashlib
@@ -237,8 +237,11 @@ def source_key(url: str, source_type: str) -> str:
     url = (url or "").strip()
     video_id = get_youtube_video_id(url) if source_type in {"youtube", "live"} else None
     if source_type == "live":
-        # A Twitch/Kick channel is the same link every day: each day's live counts on its own.
+        # A Twitch/Kick channel is the same link every time: each broadcast counts on its
+        # own (each day, when the platform gives no id).
         base = video_id or url.lower().split("?")[0].rstrip("/")
+        if stream_id and not video_id:
+            return f"live:{base}:{stream_id}"
         return f"live:{base}:{datetime.date.today().isoformat()}"
     if video_id:
         return f"yt:{video_id}"
@@ -250,12 +253,79 @@ def source_key(url: str, source_type: str) -> str:
 FREE_CLIPS_PER_VIDEO = 5
 
 
-async def claim_free_clip(site_url: str, url: str, source_type: str, title: str = "") -> dict:
+# Kortes Desktop: a new video or live needs this much free disk; a live being recorded
+# stops when less than LIVE_STOP_FREE_BYTES is left.
+MIN_FREE_BYTES = 3 * 1024**3
+LIVE_STOP_FREE_BYTES = 1 * 1024**3
+
+
+def free_disk_bytes(folder: str) -> Optional[int]:
+    """Free space on the drive of ``folder`` (None when it cannot be read)."""
+    import shutil
+
+    path = Path(folder)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+def require_free_disk(folder: str) -> None:
+    """Raises SetupError when the disk is too full for a new video or live."""
+    free = free_disk_bytes(folder)
+    if free is None or free >= MIN_FREE_BYTES:
+        return
+    drive = Path(folder).resolve().drive or "O disco"
+    left = f"{free / 1024**3:.1f}".replace(".", ",")
+    raise SetupError(
+        "disk_full",
+        f"{drive} só tem {left} GB livres. O Kortes precisa de pelo menos 3 GB para começar: "
+        "apague arquivos que não usa ou gerações antigas e tente de novo.",
+        507,
+    )
+
+
+async def account_is_pro() -> bool:
+    """Whether the signed-in account is on a paid plan now. Asked at most once a minute;
+    False when the site does not answer (the free plan's mark stays)."""
+    import asyncio
+    import time
+
+    from .config import get_config
+
+    token = account_token()
+    if not token:
+        return False
+    cached = _pro_cache.get(token)
+    if cached and time.monotonic() - cached[0] < 60:
+        return cached[1]
+    try:
+        status, body = await asyncio.wait_for(
+            site_request("GET", "/account", site_url=get_config().kortes_site_url, license_key=token), timeout=5
+        )
+    except asyncio.TimeoutError:
+        status, body = 504, {}
+    pro = status == 200 and bool(body.get("pro"))
+    _pro_cache.clear()
+    _pro_cache[token] = (time.monotonic(), pro)
+    return pro
+
+
+_pro_cache: dict[str, tuple[float, bool]] = {}
+
+
+async def claim_free_clip(
+    site_url: str, url: str, source_type: str, title: str = "", *,
+    stream_id: Optional[str] = None, key: Optional[str] = None,
+) -> dict:
     """Ask the site before cutting: paid plans pass, the free plan spends a cut.
 
     Returns {"pro": bool, "source": key, "clips": n} (n = the free plan's best cuts
     for this video or live); raises SetupError (402 when the free videos ran out or
-    this one was already cut, 401 when signed out).
+    this one was already cut, 401 when signed out). ``key`` is the reservation of a
+    video or live being resumed.
     """
     # Signed in: the account's session. Not signed in: a kl_ key typed by hand before
     # accounts existed (the site lets those cut freely, never an account's key).
@@ -264,7 +334,7 @@ async def claim_free_clip(site_url: str, url: str, source_type: str, title: str 
     token = account_token() or get_config().openai_api_key
     if not token:
         raise SetupError("signed_out", "Entre na sua conta do Kortes em Configurações.", 401)
-    key = source_key(url, source_type)
+    key = key or source_key(url, source_type, stream_id)
     payload = {"source": key, "kind": "live" if source_type == "live" else "video", "title": (title or "")[:200]}
     status, body = await site_request("POST", "/clips/claim", site_url=site_url, license_key=token, payload=payload)
     if status != 200:
@@ -275,15 +345,19 @@ async def claim_free_clip(site_url: str, url: str, source_type: str, title: str 
         clips = max(1, int(body.get("clips") or FREE_CLIPS_PER_VIDEO))
     except (TypeError, ValueError):
         clips = FREE_CLIPS_PER_VIDEO
+    await _forget_settlement(key)  # an answer still waiting to be sent is now outdated
     # "job": the site's log of this video or live (any plan), finished by settle_task_free_cuts.
     return {"pro": bool(body.get("pro")), "source": key, "clips": clips, "job": body.get("job")}
 
 
-async def settle_task_free_cuts(task_id: str, clips: Optional[int] = None) -> None:
+async def settle_task_free_cuts(
+    task_id: str, clips: Optional[int] = None, *, metadata: Optional[dict] = None
+) -> None:
     """A video or live is done: tell the site how many cuts it really made. On the
     free plan the reserved ones it did not make go back to the balance (none made
     gives the video back too); on any plan the site logs the count (Painel →
-    Clientes). ``clips`` defaults to the task's saved clips. Best effort."""
+    Clientes). ``clips`` defaults to the task's saved clips. When the site cannot be
+    reached it is kept and sent again later (send_pending_settlements)."""
     from .config import get_config
 
     config = get_config()
@@ -294,7 +368,8 @@ async def settle_task_free_cuts(task_id: str, clips: Optional[int] = None) -> No
         from .repositories.task_repository import TaskRepository
 
         async with AsyncSessionLocal() as db:
-            metadata = await TaskRepository.load_source_metadata(db, task_id) or {}
+            if metadata is None:  # a deleted task brings its own
+                metadata = await TaskRepository.load_source_metadata(db, task_id) or {}
             key = metadata.get("free_source")
             job = metadata.get("cut_job")
             if not key and not job:
@@ -302,33 +377,113 @@ async def settle_task_free_cuts(task_id: str, clips: Optional[int] = None) -> No
             if clips is None:
                 task = await TaskRepository.get_task_by_id(db, task_id)
                 clips = len((task or {}).get("generated_clips_ids") or [])
-        token = account_token()
-        if not token:
-            logger.warning("Free cuts of task %s not settled: signed out", task_id)
-            return
         payload: dict[str, Any] = {"source": key or "", "clips": int(clips)}
         if job:
             payload["job"] = job
-        status, body = await site_request(
-            "POST", "/clips/settle", site_url=config.kortes_site_url, license_key=token, payload=payload,
-        )
-        if status == 200:
+        if await _send_settlement(payload):
             logger.info("Task %s settled with the site: %d cuts", task_id, int(clips))
         else:
-            detail = body.get("detail") if isinstance(body, dict) else body
-            logger.warning("The site refused to settle task %s (%s): %s", task_id, status, detail)
+            await _keep_settlement(payload)
     except Exception:
         logger.warning("Could not settle the free cuts of task %s", task_id, exc_info=True)
 
 
-async def release_free_clip(site_url: str, key: str, job: Optional[str] = None) -> None:
-    """Give a reserved free cut back (the video gave no cut). Best effort."""
+async def _send_settlement(payload: dict[str, Any]) -> bool:
+    """True when it is over: the site took it, or refused it for good."""
+    from .config import get_config
+
     token = account_token()
-    if token and (key or job):
-        payload: dict[str, Any] = {"source": key or ""}
-        if job:
-            payload["job"] = job
-        await site_request("POST", "/clips/release", site_url=site_url, license_key=token, payload=payload)
+    if not token:
+        logger.warning("Cuts not settled yet: signed out")
+        return False
+    status, body = await site_request(
+        "POST", "/clips/settle", site_url=get_config().kortes_site_url, license_key=token, payload=payload,
+    )
+    if status == 200:
+        return True
+    detail = body.get("detail") if isinstance(body, dict) else body
+    logger.warning("The site refused to settle %s (%s): %s", payload.get("source") or payload.get("job"), status, detail)
+    return status in (400, 404, 422)
+
+
+def _settlement_id(payload: dict[str, Any]) -> str:
+    return str(payload.get("source") or payload.get("job") or "")[:250]
+
+
+async def _keep_settlement(payload: dict[str, Any]) -> None:
+    import json
+
+    from sqlalchemy import text as sql_text
+
+    from .database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            sql_text(
+                "INSERT INTO pending_settlements (id, payload) VALUES (:id, CAST(:payload AS JSONB)) "
+                "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, created_at = NOW()"
+            ),
+            {"id": _settlement_id(payload), "payload": json.dumps(payload)},
+        )
+        await db.commit()
+
+
+async def _forget_settlement(key: str) -> None:
+    from sqlalchemy import text as sql_text
+
+    from .database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as db:
+            await db.execute(sql_text("DELETE FROM pending_settlements WHERE id = :id"), {"id": key[:250]})
+            await db.commit()
+    except Exception:
+        logger.warning("Could not clear the pending settlement of %s", key, exc_info=True)
+
+
+async def send_pending_settlements(ctx: Optional[dict] = None) -> int:
+    """Worker cron: the free cuts that could not go back when the site was unreachable."""
+    import json
+
+    from sqlalchemy import text as sql_text
+
+    from .database import AsyncSessionLocal
+    from .runtime_settings import load_runtime_settings_cache
+
+    async with AsyncSessionLocal() as db:
+        # The site accepts them for a week.
+        await db.execute(sql_text("DELETE FROM pending_settlements WHERE created_at < NOW() - INTERVAL '7 days'"))
+        rows = (await db.execute(sql_text("SELECT id, payload FROM pending_settlements ORDER BY created_at LIMIT 20"))).all()
+        await db.commit()
+        if not rows:
+            return 0
+        await load_runtime_settings_cache(db)
+        sent = 0
+        for row in rows:
+            payload = json.loads(row.payload) if isinstance(row.payload, str) else row.payload
+            if not await _send_settlement(payload):
+                break  # still offline or signed out: the next run tries again
+            await db.execute(
+                sql_text("DELETE FROM pending_settlements WHERE id = :id AND payload = CAST(:payload AS JSONB)"),
+                {"id": row.id, "payload": json.dumps(payload)},
+            )
+            await db.commit()
+            sent += 1
+        return sent
+
+
+async def release_free_clip(site_url: str, key: str, job: Optional[str] = None) -> None:
+    """Give a reserved free cut back (the video gave no cut), now or when the site answers."""
+    if not (key or job):
+        return
+    payload: dict[str, Any] = {"source": key or "", "clips": 0}
+    if job:
+        payload["job"] = job
+    try:
+        if not await _send_settlement(payload):
+            await _keep_settlement(payload)
+    except Exception:
+        logger.warning("Could not give the free cuts of %s back", key, exc_info=True)
 
 
 # ---------------------------------------------------------------- the cuts' folder

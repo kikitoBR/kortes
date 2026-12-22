@@ -11,6 +11,7 @@ export async function resetPassword(form: FormData) {
   const token = String(form.get("token") ?? "");
   const password = String(form.get("password") ?? "");
   if (password.length < 8) back(token, "A senha precisa ter pelo menos 8 caracteres.");
+  if (password.length > 200) back(token, "Senha longa demais.");
   if (password !== String(form.get("confirm") ?? "")) back(token, "As senhas não são iguais.");
   const sql = await db();
   const [reset] = await sql<{ account_id: string }[]>`

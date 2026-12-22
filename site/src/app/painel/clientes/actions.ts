@@ -30,8 +30,9 @@ export async function changePlan(form: FormData) {
   const untilText = text(form, "until");
   const until = untilText ? new Date(`${untilText}T23:59:59-03:00`) : null;
   const sql = await db();
-  await setPlan(sql, id, plan, until);
-  done(id, "Plano atualizado.");
+  const row = await setPlan(sql, id, plan, until);
+  const synced = !row || !row.license_id || (await accountById(sql, id))?.license_pro === isPro(row);
+  done(id, synced ? "Plano atualizado." : "Plano atualizado. O servidor de IA não respondeu; o app tenta de novo sozinho.");
 }
 
 /** The account may sign in on another computer (the next sign-in binds it). */
@@ -81,8 +82,12 @@ export async function toggleBlock(form: FormData) {
   const status = account.status === "blocked" ? "active" : "blocked";
   await sql`UPDATE accounts SET status = ${status}, updated_at = now() WHERE id = ${id}`;
   if (status === "blocked") await sql`DELETE FROM account_sessions WHERE account_id = ${id}`;
-  if (account.license_id) await syncLicense(account.license_id, { pro: isPro(account), blocked: status === "blocked" }).catch(() => {});
-  done(id, status === "blocked" ? "Conta bloqueada." : "Conta desbloqueada.");
+  let told = true;
+  if (account.license_id) {
+    told = await syncLicense(account.license_id, { pro: isPro(account), blocked: status === "blocked" }).then(() => true, () => false);
+  }
+  const warning = told ? "" : " O servidor de IA não respondeu e ainda não sabe: tente de novo em instantes.";
+  done(id, (status === "blocked" ? "Conta bloqueada." : "Conta desbloqueada.") + warning);
 }
 
 export async function makeResetLink(form: FormData) {

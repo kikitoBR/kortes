@@ -272,6 +272,8 @@ export default async function Home() {
           <a href="#planos">Planos</a>
           <a href="#perguntas">Perguntas</a>
           <a href="#baixar">Baixar</a>
+          <a href="/termos">Termos</a>
+          <a href="/privacidade">Privacidade</a>
         </nav>
         <p className="lp-footer-copy">© {new Date().getFullYear()} Kortes · Feito no Brasil</p>
       </footer>

@@ -12,7 +12,7 @@ export default async function Conversa({ params }: { params: Promise<{ id: strin
   const [thread] = await sql`SELECT * FROM support_threads WHERE id = ${id}`;
   if (!thread) notFound();
   const messages = await sql`SELECT author, body, created_at FROM support_messages WHERE thread_id = ${id} ORDER BY created_at`;
-  const [others] = await sql`SELECT count(*)::int AS n FROM support_threads WHERE license_hash = ${thread.license_hash} AND id <> ${id}`;
+  const [others] = await sql`SELECT count(*)::int AS n FROM support_threads WHERE (license_hash = ${thread.license_hash} OR account_id = ${thread.account_id}) AND id <> ${id}`;
 
   return (
     <Shell active="mensagens">

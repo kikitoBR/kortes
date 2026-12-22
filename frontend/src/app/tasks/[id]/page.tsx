@@ -106,6 +106,8 @@ interface TaskDetails {
   source_url?: string | null;
   live_embed?: LiveEmbed | null;
   live_stopping?: boolean;
+  /** Kortes Desktop: cut on the free plan, and the account is paid now. */
+  watermark_removable?: boolean;
   output_format?: string;
   status: string;
   progress?: number;
@@ -829,6 +831,20 @@ export default function TaskPage() {
           </EmptyState>
         ) : (
           <>
+            {task.watermark_removable && !readOnly ? (
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand/30 bg-brand-soft/60 px-5 py-4">
+                <div>
+                  <p className="text-sm font-semibold">Estes cortes ainda têm a marca d&apos;água</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Eles foram feitos no plano grátis. Agora que você é Pro, o Kortes pode refazer todos sem a marca.
+                  </p>
+                </div>
+                <Button size="sm" disabled={isApplyingSettings} onClick={() => void handleApplyProjectSettings()}>
+                  {isApplyingSettings ? <Loader2 className="size-4 animate-spin" /> : null}
+                  Refazer sem a marca
+                </Button>
+              </div>
+            ) : null}
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex rounded-lg border bg-background p-0.5" role="tablist" aria-label="Ordenar clipes">
                 {([["score", "Melhores primeiro"], ["timeline", "Linha do tempo"]] as const).map(([value, label]) => (

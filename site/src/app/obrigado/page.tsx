@@ -36,7 +36,7 @@ export default async function ThanksPage() {
             </li>
             <li>
               <b>Entre com o e-mail da compra</b>
-              <span>Abra o Kortes, escolha <em>Já tenho conta</em> e digite o mesmo e-mail que você usou aqui na compra.</span>
+              <span>Abra o Kortes e digite o mesmo e-mail que você usou aqui na compra.</span>
             </li>
             <li>
               <b>Crie a sua senha</b>

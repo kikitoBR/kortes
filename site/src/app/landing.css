@@ -292,3 +292,12 @@
 @media (max-width: 560px) { .lp-sched-row { flex-direction: column; align-items: flex-start; gap: 6px; } .lp-sched-state { text-align: left; } }
 .lp-sched + .lp-pills { margin-top: 22px; }
 .lp-sched + .lp-pills li { padding: 12px 20px; font-size: 16px; font-weight: 600; }
+
+/* /termos and /privacidade */
+.lp-legal { max-width: 760px; padding-top: 56px; padding-bottom: 96px; }
+.lp-legal .lp-logo { display: inline-flex; margin-bottom: 40px; }
+.lp-legal section { margin-top: 32px; }
+.lp-legal section h2 { font-size: 20px; margin: 0 0 8px; }
+.lp-legal section p { margin: 0 0 10px; color: #44403c; }
+.lp-legal-links { margin-top: 48px; font-size: 15px; }
+.lp-legal-links a { color: var(--brand); font-weight: 600; }

@@ -336,7 +336,7 @@ export default function HomeApp() {
       });
 
       if (!startResponse.ok) {
-        const info = await parseApiError(startResponse, `API error: ${startResponse.status}`);
+        const info = await parseApiError(startResponse, "Não foi possível começar agora. Tente de novo em instantes.");
         if (isDesktop && info.code === "LIVE_NOT_ON_AIR") {
           // Not live yet: offer to start cutting by itself when it goes on air.
           setScheduleOffer({ url: videoUrl, options: taskOptions });
@@ -476,7 +476,7 @@ export default function HomeApp() {
                     <span className="mt-0.5 flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground"><Youtube className="size-5" /></span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <label htmlFor="youtube-url" className="sr-only">URL do YouTube</label>
+                    <label htmlFor="youtube-url" className="sr-only">Link do vídeo ou da live</label>
                     <input
                       id="youtube-url"
                       ref={urlInputRef}

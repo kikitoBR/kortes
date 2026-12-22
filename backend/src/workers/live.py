@@ -68,6 +68,19 @@ class ProductionLiveHooks:
         self.processing_mode = processing_mode
         self.tracker = ProgressTracker(ctx["redis"], task_id)
         self.show = ShowReporter(ctx["redis"], task_id)
+        self.disk_full = False
+
+    def _disk_almost_full(self) -> bool:
+        """Kortes Desktop: stop recording before the PC's disk is completely full."""
+        from ..desktop import LIVE_STOP_FREE_BYTES, free_disk_bytes
+
+        config = get_config()
+        free = free_disk_bytes(config.temp_dir) if config.desktop else None
+        if free is None or free >= LIVE_STOP_FREE_BYTES:
+            return False
+        logger.warning("Live %s: only %d MB free on the disk; stopping the recording", self.task_id, free // 1024**2)
+        self.disk_full = True
+        return True
 
     async def probe(self):
         from ..live.capture import probe_live
@@ -191,6 +204,8 @@ class ProductionLiveHooks:
     async def control(self) -> Optional[str]:
         if await self.redis.get(f"task_cancel:{self.task_id}"):
             return "cancel"
+        if self.disk_full or self._disk_almost_full():
+            return "stop"
         stop = await self.redis.get(f"live_stop:{self.task_id}")
         if stop:
             return "stop_now" if stop in (b"now", "now") else "stop"
@@ -208,6 +223,7 @@ async def watch_live(
 ) -> Dict[str, Any]:
     """Record one live stream and clip its moments until it ends or is stopped."""
     from ..database import AsyncSessionLocal
+    from ..desktop import settle_task_free_cuts
     from ..live.session import LiveOptions, LiveSession
     from ..repositories.task_repository import TaskRepository
     from ..runtime_settings import load_runtime_settings_cache
@@ -220,6 +236,8 @@ async def watch_live(
         task = await TaskRepository.get_task_by_id(db, task_id)
         if not task or task.get("status") not in {"queued", "processing"}:
             logger.info("Live %s is no longer active; nothing to watch", task_id)
+            if task:  # cancelled while it waited: its reserved free cuts go back
+                await settle_task_free_cuts(task_id)
             return {"status": "skipped"}
         await TaskRepository.update_task_status(
             db, task_id, "processing", progress=5, progress_message="Conectando na live...",
@@ -242,8 +260,6 @@ async def watch_live(
     clips, minutes = result.get("clips", 0), round(result.get("recorded_seconds", 0) / 60)
     # Free plan: the cuts it did not make go back (counted from the saved clips,
     # so a crash after some cuts never gives those back).
-    from ..desktop import settle_task_free_cuts
-
     await settle_task_free_cuts(task_id)
     if result["status"] == "cancelled":
         await hooks.show.finish()
@@ -264,6 +280,8 @@ async def watch_live(
         )
         if result.get("limit_reached"):
             message += " A gravação parou no limite de duração do seu plano."
+        if hooks.disk_full:
+            message += " A gravação parou porque o disco do computador está quase cheio."
     async with AsyncSessionLocal() as db:
         await TaskRepository.update_task_status(
             db, task_id, status, progress=progress, progress_message=message,

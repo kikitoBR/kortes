@@ -158,7 +158,7 @@ function SignedIn({ account, leaving, onSignOut }: { account: DesktopAccount; le
       {account.offline ? (
         <p className="text-xs text-muted-foreground">Sem conexão com o site do Kortes agora; o plano aparece quando a internet voltar.</p>
       ) : null}
-      {account.pro && until ? <p className="text-sm text-muted-foreground">Renova em {until}.</p> : null}
+      {account.pro && until ? <p className="text-sm text-muted-foreground">Válido até {until}.</p> : null}
       {account.free ? (
         <div className="space-y-2 rounded-xl bg-muted/50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

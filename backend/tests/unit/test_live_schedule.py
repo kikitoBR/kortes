@@ -200,3 +200,26 @@ async def test_the_cron_reads_the_saved_account_before_starting(monkeypatch):
 
     await live_schedule.check_live_schedules({})
     assert calls == ["load", "check"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream_id", ["4242", None])
+@pytest.mark.parametrize("status,resumed", [("error", True), ("cancelled", False), ("completed", False)])
+async def test_only_a_live_that_failed_is_tried_again(stream_id, status, resumed):
+    calls = []
+
+    async def probe(url):
+        return SimpleNamespace(stream_id=stream_id)
+
+    async def resume(task_id):
+        calls.append(task_id)
+
+    async def create(user_id, data):
+        raise AssertionError("the same broadcast must not get a second task")
+
+    schedule = _schedule(
+        last_stream_id=stream_id, last_task_id="t-old", task_status=status, last_started_at=NOW - timedelta(minutes=5)
+    )
+    state = await check_schedule(schedule, now=NOW, probe=probe, create=create, record=Recorder(), resume=resume)
+    assert calls == (["t-old"] if resumed else [])
+    assert state == ("live" if resumed else "cut")

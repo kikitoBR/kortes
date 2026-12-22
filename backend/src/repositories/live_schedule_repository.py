@@ -101,6 +101,11 @@ class LiveScheduleRepository:
         return bool(result.rowcount)
 
     @staticmethod
+    async def active(db: AsyncSession) -> List[Dict[str, Any]]:
+        result = await db.execute(text(f"SELECT {_COLUMNS} {_FROM} WHERE s.active"))
+        return [_row(row) for row in result]
+
+    @staticmethod
     async def due(db: AsyncSession) -> List[Dict[str, Any]]:
         """Active channels whose next check has come."""
         result = await db.execute(

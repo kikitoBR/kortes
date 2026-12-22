@@ -68,6 +68,13 @@ def create_app(
 
             await queue_adapter.get_pool()
             logger.info("✅ Job queue initialized")
+            if runtime_config.desktop:
+                from .services.desktop_recovery import recover_interrupted_tasks
+
+                try:
+                    await recover_interrupted_tasks()
+                except Exception:
+                    logger.exception("Could not recover the interrupted tasks")
 
             yield
         finally:

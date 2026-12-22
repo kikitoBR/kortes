@@ -875,7 +875,7 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
                     task_id,
                     "cancelled",
                     progress=0,
-                    progress_message="Cancelled by user",
+                    progress_message="Cancelado por você.",
                     expected_statuses=["queued", "processing"],
                 )
                 raise

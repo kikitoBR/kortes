@@ -135,7 +135,7 @@ async def process_video_task(
                         f"dead_letter:{task_id}", json.dumps(payload)
                     )
                     await ctx["redis"].sadd("tasks:dead_letter", task_id)
-                    await progress.error("Task failed permanently after retries")
+                    await progress.error("Não deu para terminar este vídeo depois de várias tentativas. Clique em Retomar para tentar de novo.")
             except Exception:
                 logger.exception("Failed to persist dead-letter payload")
             # Free plan: a cancelled or failed video keeps only the cuts it saved;
@@ -208,6 +208,11 @@ async def regenerate_task_clips(
             return {"task_id": task_id, "error": str(exc)}
 
         failed = result["failed"]
+        if not failed and settings.get("remove_watermark"):
+            # Every cut was remade on a paid plan: nothing carries the mark any more.
+            await service.task_repo.remove_source_metadata(
+                db, task_id, ["watermark", "free_source", "free_clips"]
+            )
         await finish(
             "Clipes refeitos com as novas configurações."
             + (f" {failed} não deu certo e ficou como estava." if failed == 1 else "")
@@ -292,6 +297,12 @@ async def refresh_social_metrics(ctx: Dict[str, Any]) -> Dict[str, Any]:
 from ..services.editor_service import prepare_editor, export_editor, combine_editor
 from ..services.social_service import PUBLISH_JOB_TIMEOUT_SECONDS
 
+async def send_pending_settlements(ctx: Dict[str, Any]) -> int:
+    from ..desktop import send_pending_settlements as send
+
+    return await send(ctx)
+
+
 async def check_live_schedules(ctx: Dict[str, Any]) -> Dict[str, Any]:
     """Kortes Desktop "Lives agendadas": cut each saved channel's live as it starts."""
     from ..services.live_schedule import check_live_schedules as check
@@ -343,7 +354,10 @@ class WorkerSettings:
     ]
     if config.desktop:
         # "Lives agendadas": every minute, start cutting the saved channels that went live.
-        cron_jobs += [cron(check_live_schedules, second=20, timeout=300, run_at_startup=True)]
+        cron_jobs += [
+            cron(check_live_schedules, second=20, timeout=300, run_at_startup=True),
+            cron(send_pending_settlements, minute=set(range(0, 60, 5)), second=40, timeout=300, run_at_startup=True),
+        ]
     if not config.desktop:  # Kortes Desktop has no social publishing
         cron_jobs += [
             # Every minute: promote due scheduled posts and poll async publishes.

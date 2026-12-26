@@ -2,8 +2,10 @@ import Link from "next/link";
 import { db, describeDbError } from "@/lib/db";
 import { logout } from "./actions";
 import { Icon, Scissors } from "../brand";
+import { OwnerBrowser } from "../tracking";
 
 const NAV = [
+  { key: "fluxo", href: "/painel/fluxo", label: "Ao vivo", icon: "pulse" },
   { key: "mensagens", href: "/painel", label: "Mensagens", icon: "inbox" },
   { key: "clientes", href: "/painel/clientes", label: "Clientes", icon: "users" },
   { key: "pagamentos", href: "/painel/pagamentos", label: "Pagamentos", icon: "card" },
@@ -25,6 +27,7 @@ export async function Shell({ active, children }: { active: (typeof NAV)[number]
   const open = await openThreads();
   return (
     <div className="pnl">
+      <OwnerBrowser />
       <aside className="pnl-side">
         <Link href="/painel" className="pnl-brand">
           <Scissors size={28} />
@@ -49,13 +52,32 @@ export async function Shell({ active, children }: { active: (typeof NAV)[number]
 }
 
 export function formatDate(value: Date | string) {
-  return new Date(value).toLocaleString("pt-BR", {
+  const date = new Date(value);
+  const year = (d: Date) => d.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", year: "numeric" });
+  return date.toLocaleString("pt-BR", {
     timeZone: "America/Sao_Paulo",
+    ...(year(date) === year(new Date()) ? {} : { year: "numeric" as const }),
     day: "2-digit",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/** The date in Brasília as YYYY-MM-DD, for <input type="date">. */
+export function dateValue(value: Date | string | null) {
+  return value ? new Date(value).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }) : "";
+}
+
+/** "agora", "há 3 min", "há 2 h", "há 5 dias", then the date. */
+export function ago(value: Date | string) {
+  const minutes = Math.floor((Date.now() - new Date(value).getTime()) / 60_000);
+  if (minutes < 1) return "agora";
+  if (minutes < 60) return `há ${minutes} min`;
+  if (minutes < 24 * 60) return `há ${Math.floor(minutes / 60)} h`;
+  const days = Math.floor(minutes / 1440);
+  if (days < 30) return `há ${days} ${days === 1 ? "dia" : "dias"}`;
+  return new Date(value).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
 }
 
 /** The database, or a message saying why it is not usable (shown instead of a blank error page). */

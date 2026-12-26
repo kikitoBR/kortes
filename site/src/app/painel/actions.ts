@@ -3,7 +3,7 @@
 import { cookies, headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { createSessionValue, isValidSession, passwordMatches, SESSION_COOKIE, SESSION_DAYS } from "@/lib/auth";
+import { createSessionValue, isValidSession, passwordMatches, returnPath, SESSION_COOKIE, SESSION_DAYS } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { clientIp, underLimit } from "@/lib/rate-limit";
 import { isValidHref, MESSAGE_MAX } from "@/lib/support";
@@ -18,22 +18,25 @@ const isId = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
 
 export async function login(form: FormData) {
   // A database that is down must not lock the owner out of the page that says so.
+  const back = returnPath(form.get("volta"));
+  const fail = (code: string) => redirect(`/painel/entrar?erro=${code}${back === "/painel" ? "" : `&volta=${encodeURIComponent(back)}`}`);
   const ip = clientIp(await headers());
   const allowed = await db().then((sql) => underLimit(sql, `painel:${ip}`, 10, 900)).catch(() => true);
-  if (!allowed) redirect("/painel/entrar?erro=muitas");
+  if (!allowed) fail("muitas");
   if (!(await passwordMatches(text(form, "password")))) {
     await new Promise((resolve) => setTimeout(resolve, 800));
-    redirect("/painel/entrar?erro=1");
+    fail("1");
   }
   const store = await cookies();
   store.set(SESSION_COOKIE, await createSessionValue(), {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
+    // Lax, not strict: a link from Discord or an e-mail must arrive signed in. Actions check the origin.
+    sameSite: "lax",
     path: "/painel",
     maxAge: SESSION_DAYS * 24 * 3600,
   });
-  redirect("/painel");
+  redirect(back);
 }
 
 export async function logout() {
@@ -47,13 +50,13 @@ export async function reply(form: FormData) {
   const id = text(form, "thread");
   const body = text(form, "message").replace(/\r\n/g, "\n");
   const close = form.get("close") === "1";
-  if (!isId(id)) return;
+  if (!isId(id) || (!body && !close)) return; // only spaces: nothing to send
   const sql = await db();
   if (body) {
     await sql`INSERT INTO support_messages (thread_id, author, body) VALUES (${id}, 'admin', ${body.slice(0, MESSAGE_MAX)})`;
   }
   await sql`
-    UPDATE support_threads SET status = ${close ? "closed" : body ? "answered" : "open"}, updated_at = now()
+    UPDATE support_threads SET status = ${close ? "closed" : "answered"}, updated_at = now()
     WHERE id = ${id}`;
   revalidatePath(`/painel/mensagens/${id}`);
   revalidatePath("/painel");
@@ -123,4 +126,5 @@ export async function deleteAnnouncement(form: FormData) {
   const sql = await db();
   await sql`DELETE FROM announcements WHERE id = ${id}`;
   revalidatePath("/painel/avisos");
+  redirect("/painel/avisos?ok=apagado");
 }

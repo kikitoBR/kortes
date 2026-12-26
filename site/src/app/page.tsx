@@ -8,21 +8,18 @@ import { Pricing } from "./pricing";
 import { latestRelease } from "./release";
 import "./landing.css";
 import { Scissors } from "./brand";
+import { JsonLd, ORGANIZATION, pageMeta, SOCIAL, softwareApp, WEBSITE } from "./seo";
 
-
-const TITLE = "Kortes · Corte a live enquanto ela acontece";
+const TITLE = "Kortes: cortes de lives com IA, enquanto a live acontece";
 const DESCRIPTION =
-  "Cole o link da live da Twitch, Kick ou YouTube, ou agende o canal: a IA do Kortes começa a cortar sozinha quando a live abre e entrega o corte vertical com legenda e título em minutos. IA inclusa, sem créditos.";
+  "Cole o link da live da Twitch, Kick ou YouTube e a IA corta os melhores momentos na hora, em vertical, com legenda e título. Teste grátis no Windows.";
 
-// The share image comes from opengraph-image.jpg / twitter-image.jpg next to this file.
-export const metadata: Metadata = {
-  metadataBase: new URL("https://kortes.com.br"),
+export const metadata: Metadata = pageMeta({
   title: TITLE,
+  shareTitle: "Kortes · Corte a live enquanto ela acontece",
   description: DESCRIPTION,
-  openGraph: { type: "website", url: "/", siteName: "Kortes", locale: "pt_BR", title: TITLE, description: DESCRIPTION },
-  twitter: { card: "summary_large_image", title: TITLE, description: DESCRIPTION },
-};
-
+  path: "/",
+});
 
 // Small line icons (24px, stroke = currentColor).
 const ICONS: Record<string, React.ReactNode> = {
@@ -71,28 +68,17 @@ export default async function Home() {
   const meta = ["Windows 10 e 11 · 64 bits", release.version && `versão ${release.version}`, release.sizeMb && `${release.sizeMb} MB`]
     .filter(Boolean)
     .join(" · ");
-  // What Google reads: the app and the FAQ.
-  const jsonLd = [
-    {
-      "@context": "https://schema.org",
-      "@type": "SoftwareApplication",
-      name: "Kortes",
-      operatingSystem: "Windows 10, Windows 11",
-      applicationCategory: "MultimediaApplication",
-      description: DESCRIPTION,
-      url: "https://kortes.com.br",
-      ...(release.version ? { softwareVersion: release.version } : {}),
-    },
-    {
-      "@context": "https://schema.org",
-      "@type": "FAQPage",
-      mainEntity: FAQ.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })),
-    },
-  ];
   return (
     <main id="conteudo" className={`lp ${syne.variable} ${geist.variable}`}>
       <a className="lp-skip" href="#ao-vivo">Pular para o conteúdo</a>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      <JsonLd
+        graph={[
+          ORGANIZATION,
+          WEBSITE,
+          softwareApp(DESCRIPTION, release.version),
+          { "@type": "FAQPage", mainEntity: FAQ.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) },
+        ]}
+      />
       <div className="lp-bg" aria-hidden>
         <i /><i /><i />
       </div>
@@ -230,7 +216,7 @@ export default async function Home() {
       <section id="bastidores" className="lp-section">
         <p className="lp-eyebrow">Bastidores</p>
         <h2 className="lp-h2">Veja o agente <span>montando o corte.</span></h2>
-        <p className="lp-lead">A Câmera enquadra, o Diretor escolhe o trecho, o Montador escreve o título a Legendista sincroniza cada palavra e o Revisor confere tudo antes de liberar. Enquanto isso, a live segue.</p>
+        <p className="lp-lead">A Câmera enquadra, o Diretor escolhe o trecho, o Montador escreve o título, a Legendista sincroniza cada palavra e o Revisor confere tudo antes de liberar. Enquanto isso, a live segue.</p>
         <Backstage />
       </section>
 
@@ -269,11 +255,13 @@ export default async function Home() {
           <a href="#agendar">Agendar</a>
           <a href="#como-funciona">Como funciona</a>
           <a href="#recursos">Recursos</a>
-          <a href="#planos">Planos</a>
+          <a href="/planos">Planos</a>
           <a href="#perguntas">Perguntas</a>
           <a href="#baixar">Baixar</a>
           <a href="/termos">Termos</a>
           <a href="/privacidade">Privacidade</a>
+          <a href={SOCIAL.instagram} target="_blank" rel="me noopener">Instagram</a>
+          <a href={SOCIAL.tiktok} target="_blank" rel="me noopener">TikTok</a>
         </nav>
         <p className="lp-footer-copy">© {new Date().getFullYear()} Kortes · Feito no Brasil</p>
       </footer>

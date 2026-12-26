@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { LegalPage } from "../legal";
+import { pageMeta } from "../seo";
 
-export const metadata: Metadata = { title: "Termos de uso · Kortes", description: "As regras para usar o Kortes." };
+export const metadata: Metadata = pageMeta({ title: "Termos de uso · Kortes", description: "As regras para usar o Kortes: conta, planos, pagamento, cancelamento e uso dos cortes.", path: "/termos" });
 
 const SECTIONS = [
   { h: "O que é o Kortes", p: [

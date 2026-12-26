@@ -1,4 +1,5 @@
 import { deleteAnnouncement, saveAnnouncement } from "../actions";
+import { ConfirmButton } from "../confirm-button";
 import { formatDate, painelDb, SetupNotice, Shell } from "../shell";
 
 type Row = {
@@ -32,7 +33,7 @@ function AnnouncementForm({ item }: { item?: Row }) {
       <div className="row" style={{ alignItems: "end" }}>
         <label style={{ flex: "2 1 240px" }}>
           Link (opcional): https://... ou uma página do app, como /settings
-          <input type="text" name="href" maxLength={500} defaultValue={item?.href} placeholder="https://instagram.com/kortes" />
+          <input type="text" name="href" maxLength={500} defaultValue={item?.href} placeholder="https://www.instagram.com/kortes.com.br/" pattern="(https://\S+|/\S*)" title="https://... ou uma página do app, como /settings" />
         </label>
         <label style={{ flex: "1 1 160px" }}>
           Texto do botão
@@ -54,6 +55,7 @@ function AnnouncementForm({ item }: { item?: Row }) {
   );
 }
 
+export const metadata = { title: "Avisos" };
 export default async function Avisos({ searchParams }: { searchParams: Promise<{ erro?: string; ok?: string }> }) {
   const { erro, ok } = await searchParams;
   const sql = await painelDb();
@@ -73,7 +75,7 @@ export default async function Avisos({ searchParams }: { searchParams: Promise<{
       </div>
       <div className="stack">
         {erro && <p className="error">{erro}</p>}
-        {ok && <p className="notice">Aviso salvo.</p>}
+        {ok && <p className="notice">{ok === "apagado" ? "Aviso apagado." : "Aviso salvo."}</p>}
         <section className="card stack">
           <h2 style={{ fontSize: 16 }}>Novo aviso</h2>
           <AnnouncementForm />
@@ -96,7 +98,7 @@ export default async function Avisos({ searchParams }: { searchParams: Promise<{
               </details>
               <form action={deleteAnnouncement}>
                 <input type="hidden" name="id" value={item.id} />
-                <button type="submit" className="danger">Apagar</button>
+                <ConfirmButton className="danger" message={`Apagar o aviso "${item.title}"? Não dá para desfazer.`}>Apagar</ConfirmButton>
               </form>
             </section>
           );

@@ -1,7 +1,11 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { accountById, FREE_CLIPS, FREE_CLIPS_PER_VIDEO, isPro, PLAN_LABELS, PLANS } from "@/lib/accounts";
-import { formatDate, painelDb, SetupNotice, Shell } from "../../shell";
+import { ConfirmButton } from "../../confirm-button";
+import { LINK_COOKIE } from "../link-cookie";
+import { eventLabel } from "@/lib/payments";
+import { dateValue, formatDate, painelDb, SetupNotice, Shell } from "../../shell";
 import { Icon } from "../../../brand";
 import { addFreeClips, changePlan, makeResetLink, releaseDevice, resetFreeClips, saveNotes, toggleBlock } from "../actions";
 
@@ -9,11 +13,13 @@ export const dynamic = "force-dynamic";
 
 export default async function ClientPage({ params, searchParams }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ aviso?: string; link?: string }>;
+  searchParams: Promise<{ aviso?: string }>;
 }) {
   const { id } = await params;
-  const { aviso, link } = await searchParams;
+  const { aviso } = await searchParams;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
+  const [linkFor, linkUrl] = ((await cookies()).get(LINK_COOKIE)?.value ?? "").split(" ");
+  const link = linkFor === id ? linkUrl : "";
   const sql = await painelDb();
   if (typeof sql === "string") return <Shell active="clientes"><SetupNotice message={sql} /></Shell>;
   const account = await accountById(sql, id);
@@ -41,7 +47,7 @@ export default async function ClientPage({ params, searchParams }: {
     SELECT event, result, created_at FROM payment_events WHERE email = ${account.email} ORDER BY created_at DESC LIMIT 20`;
   const limit = FREE_CLIPS + (extra?.extra_clips ?? 0);
   const used = clips.reduce((sum, c) => sum + c.clips, 0);
-  const until = account.plan_until ? new Date(account.plan_until).toISOString().slice(0, 10) : "";
+  const until = dateValue(account.plan_until);
   const hidden = <input type="hidden" name="account" value={account.id} />;
   const paid = isPro(account);
   const planTone = account.status === "blocked" ? "blocked" : paid ? "pro" : account.plan !== "free" ? "expired" : "free";
@@ -79,7 +85,7 @@ export default async function ClientPage({ params, searchParams }: {
               <select name="plan" defaultValue={account.plan} style={{ flex: "1 1 140px", width: "auto" }}>
                 {PLANS.map((p) => <option key={p} value={p}>{PLAN_LABELS[p]}</option>)}
               </select>
-              <input type="date" name="until" defaultValue={until} title="Válido até (mensal/anual)" style={{ flex: "1 1 140px", width: "auto" }} />
+              <input type="date" name="until" defaultValue={until} title="Válido até (mensal/anual). Vazio: um mês ou um ano." style={{ flex: "1 1 140px", width: "auto" }} />
               <button type="submit">Salvar</button>
             </form>
           </div>
@@ -92,7 +98,7 @@ export default async function ClientPage({ params, searchParams }: {
               <div><dt>Senha</dt><dd>{account.password_hash ? "Definida" : "Primeiro acesso pendente"}</dd></div>
             </dl>
             <p className="muted small">{account.device ? "A conta só entra neste PC. Libere para o cliente trocar de computador." : "O próximo login prende a conta ao computador."}</p>
-            <form action={releaseDevice}>{hidden}<button type="submit" className="ghost" disabled={!account.device}>Liberar troca de PC</button></form>
+            <form action={releaseDevice}>{hidden}<ConfirmButton className="ghost" disabled={!account.device} message="Liberar a troca de PC? O Kortes sai da conta neste computador.">Liberar troca de PC</ConfirmButton></form>
           </div>
         </div>
 
@@ -149,7 +155,7 @@ export default async function ClientPage({ params, searchParams }: {
                 <input type="number" name="amount" defaultValue={5} min={-50} max={50} style={{ width: 90 }} aria-label="Quantidade" />
                 <button type="submit">Dar cortes extras</button>
               </form>
-              <form action={resetFreeClips}>{hidden}<input type="hidden" name="device" value={account.device} /><button type="submit" className="ghost">Zerar cortes do PC</button></form>
+              <form action={resetFreeClips}>{hidden}<input type="hidden" name="device" value={account.device} /><ConfirmButton className="ghost" message="Zerar os cortes grátis usados neste PC? O histórico de vídeos grátis dele é apagado.">Zerar cortes do PC</ConfirmButton></form>
             </div>
           ) : null}
         </div>
@@ -160,7 +166,7 @@ export default async function ClientPage({ params, searchParams }: {
             <p className="muted small">O link deixa o cliente criar uma senha nova, sem precisar de e-mail. Bloquear tira a IA da conta na hora.</p>
             <div className="row">
               <form action={makeResetLink}>{hidden}<button type="submit" className="ghost">Gerar link de nova senha</button></form>
-              <form action={toggleBlock}>{hidden}<button type="submit" className={account.status === "blocked" ? "ghost" : "danger"}>{account.status === "blocked" ? "Desbloquear" : "Bloquear conta"}</button></form>
+              <form action={toggleBlock}>{hidden}<ConfirmButton className={account.status === "blocked" ? "ghost" : "danger"} message={account.status === "blocked" ? "Desbloquear esta conta?" : "Bloquear esta conta? O cliente perde o acesso na hora."}>{account.status === "blocked" ? "Desbloquear" : "Bloquear conta"}</ConfirmButton></form>
             </div>
           </div>
 
@@ -177,7 +183,7 @@ export default async function ClientPage({ params, searchParams }: {
             <h2 className="card-title"><Icon name="receipt" /> Pagamentos</h2>
             <ul className="history">
               {payments.map((p, i) => (
-                <li key={i}><span><code>{p.event}</code> {p.result}</span><span className="muted" style={{ whiteSpace: "nowrap" }}>{formatDate(p.created_at)}</span></li>
+                <li key={i}><span><b>{eventLabel(p.event)}</b> · {p.result}</span><span className="muted" style={{ whiteSpace: "nowrap" }}>{formatDate(p.created_at)}</span></li>
               ))}
             </ul>
           </div>

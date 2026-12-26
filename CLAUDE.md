@@ -169,6 +169,10 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   A refused settle is logged by the app ("The site refused to settle task ...").
   `/setup` and Configurações show the account card (`components/desktop/desktop-account.tsx`); the home page shows
   the free cuts left. See `site/README.md`.
+- **Site funnel** (`site/`, Painel → Ao vivo, `/painel/fluxo`): `app/tracking.tsx` sends each visitor's steps (random
+  browser id, no IP) to `/api/pulso` → `visitors` table (`lib/flow.ts`); the later steps come from accounts, `cut_jobs`
+  and Kirvano events. Origin from `?de=`/`utm_source`/referrer. Ad pixels (`META_PIXEL_ID`, `TIKTOK_PIXEL_ID`) load only
+  after consent. `lib/db.ts` applies `SCHEMA` once per version (`site_schema`). See `site/README.md` "Medição".
 - **Lives agendadas** (`/lives` page, desktop only): channels (Twitch/Kick channel, YouTube `@canal` → `/@canal/live`,
   `live.capture.schedulable_live_url`) saved in `live_schedules` (`/desktop/lives` CRUD, `LiveScheduleRepository`) with
   the home form's options and an optional hours window (18→2 crosses midnight). The worker's cron

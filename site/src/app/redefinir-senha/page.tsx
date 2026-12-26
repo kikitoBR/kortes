@@ -4,7 +4,7 @@ import { AuthField, AuthFrame } from "../auth-frame";
 import { Icon } from "../brand";
 import { resetPassword } from "./actions";
 
-export const metadata: Metadata = { title: "Nova senha · Kortes", robots: { index: false } };
+export const metadata: Metadata = { title: "Nova senha", robots: { index: false } };
 
 export default async function ResetPage({ searchParams }: { searchParams: Promise<{ token?: string; ok?: string; erro?: string }> }) {
   const { token = "", ok, erro } = await searchParams;

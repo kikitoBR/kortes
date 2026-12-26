@@ -4,7 +4,7 @@ import { AuthField, AuthFrame } from "../auth-frame";
 import { Icon } from "../brand";
 import { requestReset } from "./actions";
 
-export const metadata: Metadata = { title: "Esqueci a senha · Kortes", robots: { index: false } };
+export const metadata: Metadata = { title: "Esqueci a senha", robots: { index: false } };
 
 export default async function ForgotPage({ searchParams }: { searchParams: Promise<{ enviado?: string; email?: string }> }) {
   const { enviado, email = "" } = await searchParams;

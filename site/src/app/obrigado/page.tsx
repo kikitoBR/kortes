@@ -5,7 +5,7 @@ import { DownloadButton } from "../download-button";
 import { latestRelease } from "../release";
 
 export const metadata: Metadata = {
-  title: "Compra confirmada · Kortes",
+  title: "Compra confirmada",
   description: "Baixe o Kortes e entre com o e-mail da compra.",
   robots: { index: false },
 };

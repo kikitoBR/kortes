@@ -4,13 +4,14 @@ import { formatDate, painelDb, SetupNotice, Shell } from "../shell";
 import { createAccount } from "./actions";
 import { Icon } from "../../brand";
 
+export const metadata = { title: "Clientes" };
 export const dynamic = "force-dynamic";
 
 export default async function ClientsPage({ searchParams }: { searchParams: Promise<{ q?: string; plano?: string; erro?: string }> }) {
   const { q = "", plano = "", erro } = await searchParams;
   const sql = await painelDb();
   if (typeof sql === "string") return <Shell active="clientes"><SetupNotice message={sql} /></Shell>;
-  const search = `%${q.trim().toLowerCase()}%`;
+  const search = `%${q.trim().toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
   const rows = await sql<(Account & { free_used: number; cuts: number })[]>`
     SELECT a.*, (SELECT COALESCE(sum(f.clips), 0)::int FROM free_clips f WHERE f.device = a.device AND a.device <> '') AS free_used,
       (SELECT COALESCE(sum(j.clips), 0)::int FROM cut_jobs j WHERE j.account_id = a.id) AS cuts
@@ -94,7 +95,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
           <select name="plan" defaultValue="lifetime" style={{ flex: "1 1 150px", width: "auto" }}>
             {PLANS.map((p) => <option key={p} value={p}>{PLAN_LABELS[p]}</option>)}
           </select>
-          <input type="date" name="until" title="Válido até (mensal/anual)" style={{ flex: "1 1 150px", width: "auto" }} />
+          <input type="date" name="until" title="Válido até (mensal/anual). Vazio: um mês ou um ano." style={{ flex: "1 1 150px", width: "auto" }} />
           <button type="submit">Criar conta</button>
         </div>
       </form>

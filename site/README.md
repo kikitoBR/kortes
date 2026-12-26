@@ -10,6 +10,8 @@ O site do Kortes (Next.js, na Vercel). Por enquanto:
   da Kirvano (`src/app/pricing.tsx`; também na landing, em `#planos`).
 - `/esqueci-senha` e `/redefinir-senha`: o link de nova senha (por SMTP ou Resend), válido por 1 hora.
 - `/painel`: gerenciamento, protegido por senha (fora do Google: `noindex` e `robots.txt`)
+  - **Ao vivo** (`/painel/fluxo`): o caminho até a compra como um mapa de etapas ligadas, atualizado a cada 10 s; clicar
+    em uma etapa abre as pessoas dela (veja "Medição"). O desenho (posições e ligações) fica em `fluxo/map.tsx`.
   - **Mensagens:** suporte e feedback enviados pelo Kortes Desktop. Sua resposta aparece no app do cliente.
   - **Avisos:** as "Novidades" que aparecem no app de todos os clientes (link externo ou página do app).
   - **Clientes:** as contas. Mudar plano, liberar a troca de PC, dar ou zerar cortes grátis do PC, bloquear,
@@ -68,6 +70,31 @@ da página de planos. Imagens do checkout em `public/checkout/` (logo, logo bran
   criar a senha no primeiro acesso).
 - Toda chamada fica em **Painel → Pagamentos**, com o JSON e o que o site fez.
 
+- **Quase compraram:** marque também Pix gerado, Boleto gerado, Compra recusada e Carrinho abandonado no webhook.
+  O site só registra, e **Painel → Ao vivo** mostra em "Não concluiu" quem começou a pagar e parou.
+
+## Medição
+
+Tudo em `src/app/tracking.tsx` (no `layout.tsx`), só nas páginas públicas: nunca no painel nem nas páginas de senha.
+O navegador que abre o painel é marcado como do dono e suas visitas não contam.
+
+- **Etapas (Painel → Ao vivo):** cada navegador ganha um código aleatório e manda os passos para `/api/pulso`
+  (`src/lib/flow.ts`, tabela `visitors`: uma linha por navegador, sem IP nem dados pessoais, apagada após 180 dias
+  sem visita). Passos: entrou, viu os planos, baixou (ou mandou o link para o PC), foi para o pagamento. As etapas
+  seguintes vêm das contas: criou a conta, usou o app, primeiro corte, Pro. O download não leva o código para o app,
+  por isso visitantes e contas são dois grupos.
+- **Origem:** `?de=nome` (ou `utm_source`, `utm_campaign`), senão o site de onde a pessoa veio. Use um `?de=`
+  diferente em cada comentário, bio ou vídeo: `kortes.com.br/?de=comentario-tiktok`.
+- **Compra:** o link do checkout leva `src=k_<código>`; se a Kirvano devolver isso no webhook (em qualquer campo), a
+  venda aparece ligada à origem. Senão, a origem não mostra a compra e a venda conta só em "Pro ativo".
+- **Vercel:** Web Analytics e Speed Insights (ligue os dois no projeto, na Vercel). Eventos próprios são do plano Pro
+  da Vercel, por isso as etapas são nossas.
+- **Pixels:** `META_PIXEL_ID` e `TIKTOK_PIXEL_ID`. Com um deles, o site pergunta antes de usar cookies de anúncio.
+  Eventos: PageView, ViewContent (planos), Lead/Download (baixar). Início do pagamento e compra são enviados pela
+  Kirvano (Integrações → Pixels, com o mesmo código), para nada contar duas vezes.
+- **SEO:** `src/app/seo.tsx` (título, descrição, endereço canônico, dados do Google). Os preços ali precisam
+  acompanhar os de `pricing.tsx`.
+
 ## Subir na Vercel
 
 1. **Add New → Project**, importe `kikitoBR/kortes` e em **Root Directory** escolha `site`.
@@ -81,7 +108,8 @@ da página de planos. Imagens do checkout em `public/checkout/` (logo, logo bran
    - E-mail de nova senha: `SMTP_HOST` (`smtp.hostinger.com`), `SMTP_PORT` (465), `SMTP_USER` (o endereço
      completo da caixa da Hostinger) e `SMTP_PASS`; ou `RESEND_API_KEY` + `MAIL_FROM`. Lista completa em
      `.env.example`.
-4. **Deploy**, depois **Settings → Domains → kortes.com.br** e aponte o DNS como a Vercel mostrar.
+4. **Deploy**, depois **Settings → Domains → kortes.com.br** e aponte o DNS como a Vercel mostrar. Adicione também
+   `www.kortes.com.br` (redirecionando para o sem www), senão o navegador mostra erro de certificado.
 5. Abra `https://kortes.com.br/painel`.
 
 Enquanto kortes.com.br não aponta para a Vercel, o app não alcança o site: o botão de suporte mostra

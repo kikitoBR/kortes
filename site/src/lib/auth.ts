@@ -5,8 +5,9 @@ export const SESSION_COOKIE = "kortes_painel";
 export const SESSION_DAYS = 7;
 
 function secret(): string {
-  const value = process.env.SESSION_SECRET || process.env.ADMIN_PASSWORD || "";
-  return value ? `kortes-painel:${value}` : "";
+  // The password is always part of it: changing it signs everyone out, even with a SESSION_SECRET.
+  const password = process.env.ADMIN_PASSWORD || "";
+  return password ? `kortes-painel:${process.env.SESSION_SECRET || ""}:${password}` : "";
 }
 
 function toHex(buffer: ArrayBuffer): string {
@@ -29,6 +30,12 @@ function sameText(a: string, b: string): boolean {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+/** Where to go after signing in: a page of the panel, never another site. */
+export function returnPath(value: unknown): string {
+  const path = String(value ?? "");
+  return /^\/painel(\/[\w-]+)*$/.test(path) && path !== "/painel/entrar" ? path : "/painel";
 }
 
 export async function createSessionValue(): Promise<string> {

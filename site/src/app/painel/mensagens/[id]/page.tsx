@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CATEGORIES, STATUS_LABELS } from "@/lib/support";
+import { Icon } from "../../../brand";
 import { deleteThread, reply, setThreadStatus } from "../../actions";
+import { ConfirmButton } from "../../confirm-button";
 import { formatDate, painelDb, SetupNotice, Shell } from "../../shell";
 
 export default async function Conversa({ params }: { params: Promise<{ id: string }> }) {
@@ -16,11 +18,11 @@ export default async function Conversa({ params }: { params: Promise<{ id: strin
 
   return (
     <Shell active="mensagens">
-      <Link href="/painel" className="back">← Mensagens</Link>
+      <Link href="/painel" className="back"><Icon name="arrowLeft" size={15} /> Mensagens</Link>
       <div className="layout2">
         <section className="stack">
           <div className="row spread">
-            <h1 style={{ fontSize: 22 }}>{thread.subject as string}</h1>
+            <h1 style={{ fontSize: 22, minWidth: 0, overflowWrap: "anywhere" }}>{thread.subject as string}</h1>
             <span className={`badge ${thread.status}`}>{STATUS_LABELS[thread.status as string]}</span>
           </div>
           <div className="chat">
@@ -45,7 +47,7 @@ export default async function Conversa({ params }: { params: Promise<{ id: strin
         </section>
         <aside className="card stack">
           <dl className="meta">
-            <dt>Cliente</dt><dd>{(thread.license_name as string) || "sem nome"}</dd>
+            <dt>Cliente</dt><dd>{thread.account_id ? <Link href={`/painel/clientes/${thread.account_id}`}>{(thread.license_name as string) || "ver conta"}</Link> : (thread.license_name as string) || "sem nome"}</dd>
             <dt>Tipo</dt><dd>{CATEGORIES[thread.category as keyof typeof CATEGORIES] ?? (thread.category as string)}</dd>
             <dt>Contato</dt><dd>{(thread.contact as string) || "—"}</dd>
             <dt>Versão</dt><dd>{(thread.app_version as string) || "—"}</dd>
@@ -64,7 +66,7 @@ export default async function Conversa({ params }: { params: Promise<{ id: strin
           </form>
           <form action={deleteThread}>
             <input type="hidden" name="thread" value={id} />
-            <button type="submit" className="danger">Apagar conversa</button>
+            <ConfirmButton className="danger" message="Apagar esta conversa? O cliente também deixa de ver. Não dá para desfazer.">Apagar conversa</ConfirmButton>
           </form>
         </aside>
       </div>

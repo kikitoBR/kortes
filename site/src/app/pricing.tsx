@@ -11,7 +11,6 @@ const PLANS = [
     note: "para experimentar",
     features: ["15 cortes grátis", "Até 5 cortes por vídeo ou live", "Vídeos e lives de qualquer duração", "Com marca d'água do Kortes"],
     cta: "Baixar e testar",
-    href: "#baixar",
   },
   {
     id: "monthly",
@@ -36,11 +35,12 @@ const PLANS = [
   },
 ] as const;
 
-export function Pricing() {
+/** `downloadHref`: where the free plan's button goes (the landing's own section, or back to it from /planos). */
+export function Pricing({ downloadHref = "#baixar" }: { downloadHref?: string }) {
   return (
     <div className="lp-plans">
       {PLANS.map((plan) => {
-        const href = "env" in plan ? process.env[plan.env] || "" : plan.href;
+        const href = "env" in plan ? process.env[plan.env] || "" : downloadHref;
         return (
           <article key={plan.id} className={`lp-glass lp-plan${"featured" in plan && plan.featured ? " is-featured" : ""}`}>
             {"featured" in plan && plan.featured ? <span className="lp-plan-badge">Mais escolhido</span> : null}
@@ -51,7 +51,7 @@ export function Pricing() {
               {plan.features.map((f) => <li key={f}>{f}</li>)}
             </ul>
             {href ? (
-              <a className={`lp-btn${"featured" in plan && plan.featured ? "" : " lp-btn-ghost"}`} href={href}>{plan.cta}</a>
+              <a className={`lp-btn${"featured" in plan && plan.featured ? "" : " lp-btn-ghost"}`} href={href} {...("env" in plan ? { "data-ev": "checkout", "data-plan": plan.id } : {})}>{plan.cta}</a>
             ) : (
               <span className="lp-btn lp-btn-ghost is-disabled" aria-disabled>Em breve</span>
             )}

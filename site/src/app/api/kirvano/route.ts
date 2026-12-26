@@ -1,9 +1,12 @@
 import { timingSafeEqual } from "node:crypto";
 import { after } from "next/server";
-import { accountByEmail, isPro, keepLicenseInStep, normalizeEmail, setPlan, validEmail, type Plan } from "@/lib/accounts";
+import { accountByEmail, isPro, keepLicenseInStep, normalizeEmail, PLAN_LABELS, setPlan, validEmail, type Plan } from "@/lib/accounts";
 import { db } from "@/lib/db";
+import { linkPurchase } from "@/lib/flow";
 import { json } from "@/lib/http";
 import { sendWelcome } from "@/lib/mail";
+import { eventLabel, UNPAID_EVENTS } from "@/lib/payments";
+import { clientIp, underLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +21,8 @@ export const dynamic = "force-dynamic";
  *   SUBSCRIPTION_EXPIRED                 → Pro ends (3 days of grace, isPro), unless another
  *                                          purchase already paid for later (monthly → yearly)
  *   SUBSCRIPTION_CANCELED                → nothing: the paid period runs out by itself
- *   anything else (Pix/boleto generated, refused, abandoned cart) → logged only
+ *   Pix/boleto generated or expired, refused, abandoned cart → logged; Painel → Ao vivo lists who did not pay
+ *   anything else → logged only
  * Kirvano does not retry, but a manual resend repeats the same JSON: sale_id + event
  * (+ plan.charge_number) already applied is answered 200 and ignored. It waits 5 s at
  * most, so the license server is updated after the answer.
@@ -54,7 +58,7 @@ function brasilia(value: unknown): Date | null {
 }
 
 function planFrom(body: Any): Plan | null {
-  const products = ((body.products as Any[]) ?? []).filter((p) => p && p.is_order_bump !== true);
+  const products = (Array.isArray(body.products) ? (body.products as Any[]) : []).filter((p) => p && p.is_order_bump !== true);
   let map: Record<string, Plan> = {};
   try {
     map = JSON.parse(process.env.KIRVANO_PLANS || "{}");
@@ -75,9 +79,10 @@ export async function POST(request: Request) {
   const raw = await request.text();
   let body: Any = {};
   try {
-    body = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Any) : { raw };
   } catch {
-    body = { raw };
+    body = { raw: raw.slice(0, 5000) };
   }
   const sql = await db();
   const event = str(body.event).toUpperCase();
@@ -86,6 +91,8 @@ export async function POST(request: Request) {
   const plan = (body.plan ?? {}) as Any;
   const dedupe = body.sale_id ? `${str(body.sale_id)}:${event}:${str(plan.charge_number)}` : "";
   const ok = authorized(request);
+  // A wrong token is logged (so a wrong setup shows in the panel), but a stranger cannot fill the table.
+  if (!ok && (raw.length > 50_000 || !(await underLimit(sql, `kirvano:${clientIp(request.headers)}`, 20, 3600)))) return json({ ok: false }, 401);
   const status = ok ? "recebido" : process.env.KIRVANO_WEBHOOK_TOKEN ? "token inválido" : "KIRVANO_WEBHOOK_TOKEN não configurado: nada liberado";
   const [logged] = await sql<{ id: string }[]>`
     INSERT INTO payment_events (provider, event, email, result, payload, dedupe_key)
@@ -100,14 +107,15 @@ export async function POST(request: Request) {
     const [done] = await sql`SELECT 1 FROM payment_events WHERE dedupe_key = ${dedupe} AND applied AND id <> ${logged.id}`;
     if (done) return finish("já processado (reenvio)");
   }
-  if (!validEmail(email)) return finish(event === "ABANDONED_CART" ? "carrinho abandonado" : "sem e-mail do comprador");
+  if (UNPAID_EVENTS.includes(event)) return finish(`${eventLabel(event).toLowerCase()}: ainda não pagou`);
+  if (!validEmail(email)) return finish("sem e-mail do comprador");
 
   // The license server is told after Kirvano has its answer (5 s limit).
   const apply = async (accountId: string, next: Plan, until: Date | null) => {
     const row = await setPlan(sql, accountId, next, until, { syncLicense: false });
     if (row) after(() => keepLicenseInStep(sql, row));
   };
-  const day = (date: Date | null) => (date ? ` até ${date.toISOString().slice(0, 10)}` : "");
+  const day = (date: Date | null) => (date ? ` até ${date.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}` : "");
 
   let account = await accountByEmail(sql, email);
 
@@ -130,8 +138,9 @@ export async function POST(request: Request) {
       until = new Date(current.plan_until);
     }
     await apply(current.id, effective, effective === "lifetime" ? null : until);
+    after(() => linkPurchase(sql, raw, current.id).catch((error) => console.error("kirvano: visita não ligada à compra", error)));
     if (event === "SALE_APPROVED") after(() => sendWelcome(email, { firstAccess: !current.password_hash }));
-    return finish(`plano ${effective}${effective === "lifetime" ? "" : day(until)}`, true);
+    return finish(`plano ${PLAN_LABELS[effective]}${effective === "lifetime" ? "" : day(until)}`, true);
   }
 
   if (!account) return finish("sem conta com este e-mail");
@@ -141,13 +150,13 @@ export async function POST(request: Request) {
     const next = planFrom(body) ?? account.plan;
     const until = brasilia(plan.next_charge_date) ?? (account.plan_until ? new Date(account.plan_until) : null);
     await apply(account.id, next, until);
-    return finish(`plano trocado para ${next}${day(until)}`, true);
+    return finish(`plano trocado para ${PLAN_LABELS[next]}${day(until)}`, true);
   }
   if (event === "SALE_REFUNDED" || event === "SALE_CHARGEBACK" || event === "SALE_MED") {
     // Takes back only what it paid for: refunding an old monthly keeps a later lifetime.
     const refunded = planFrom(body);
     if (refunded && refunded !== account.plan && isPro(account)) {
-      return finish(`reembolso de ${refunded}: plano atual (${account.plan}) mantido`, true);
+      return finish(`reembolso de ${PLAN_LABELS[refunded]}: plano atual (${PLAN_LABELS[account.plan]}) mantido`, true);
     }
     await apply(account.id, "free", null);
     return finish(event === "SALE_MED" ? "devolução do Pix: voltou ao grátis" : "reembolso/chargeback: voltou ao grátis", true);
@@ -158,7 +167,7 @@ export async function POST(request: Request) {
     // paid for later stays. An unpaid renewal expires around the date already paid.
     const paidUntil = account.plan_until ? new Date(account.plan_until) : null;
     if (paidUntil && paidUntil.getTime() > Date.now() + 2 * 864e5) {
-      return finish(`assinatura antiga vencida: ${account.plan}${day(paidUntil)} mantido`, true);
+      return finish(`assinatura antiga vencida: ${PLAN_LABELS[account.plan]}${day(paidUntil)} mantido`, true);
     }
     await apply(account.id, account.plan, new Date());
     return finish("assinatura vencida: Pro acaba em 3 dias se não pagar", true);

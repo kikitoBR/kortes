@@ -45,7 +45,7 @@ export default async function Mensagens({ searchParams }: { searchParams: Promis
             <li key={t.id as string}>
               <Link className="item" href={`/painel/mensagens/${t.id}`}>
                 <div className="row spread">
-                  <strong>{t.subject as string}</strong>
+                  <strong style={{ minWidth: 0, overflowWrap: "anywhere" }}>{t.subject as string}</strong>
                   <span className={`badge ${t.status}`}>{STATUS_LABELS[t.status as string] ?? (t.status as string)}</span>
                 </div>
                 <div className="row small muted">

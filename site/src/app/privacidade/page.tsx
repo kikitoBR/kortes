@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { LegalPage } from "../legal";
+import { pageMeta } from "../seo";
 
-export const metadata: Metadata = { title: "Privacidade · Kortes", description: "Quais dados o Kortes usa e para quê." };
+export const metadata: Metadata = pageMeta({ title: "Privacidade · Kortes", description: "Quais dados o Kortes e o site usam, para quê, por quanto tempo e como pedir para apagar.", path: "/privacidade" });
 
 const SECTIONS = [
   { h: "Seus vídeos ficam no seu computador", p: [
@@ -16,10 +17,15 @@ const SECTIONS = [
     "Uso: um código que identifica o seu computador, a versão do programa, a data do último uso e, para cada vídeo ou live cortado, o título, o link ou um código dele e quantos cortes saíram. Isso serve para contar os cortes do plano, dar suporte e evitar abuso.",
     "Suporte: as mensagens que você nos envia e o contato que você informar.",
     "Pagamento: a Kirvano processa a compra e nos informa seus dados de comprador e o plano. Não recebemos o número do seu cartão.",
-    "Segurança: o endereço de internet (IP) é guardado por pouco tempo para limitar tentativas de login.",
+    "Segurança: o endereço de internet (IP) é guardado por pouco tempo para limitar tentativas de login e abusos do site.",
+  ] },
+  { h: "Quando você visita o site", p: [
+    "Para entender o que funciona no site, guardamos os passos da visita: de onde você veio, as partes que viu, se clicou em baixar ou no pagamento, o tipo de aparelho e o estado. Isso fica ligado a um código aleatório salvo no seu navegador, sem nome, e-mail ou endereço de internet (IP), e é apagado depois de 6 meses sem visita. Se você comprar, a compra pode ser ligada a essa visita para sabermos o que trouxe você.",
+    "Também usamos a medição de visitas e de velocidade da Vercel, que hospeda o site.",
+    "Cookies de anúncios (Meta e TikTok) só são usados se você aceitar quando o site perguntar. Para mudar de ideia ou apagar o código da visita, limpe os dados deste site no seu navegador.",
   ] },
   { h: "Com quem os dados são compartilhados", p: [
-    "Apenas com os serviços necessários para o Kortes funcionar: hospedagem do site e do banco de dados, envio de e-mails, pagamento e inteligência artificial. Não vendemos seus dados.",
+    "Apenas com os serviços necessários para o Kortes funcionar: hospedagem e medição do site, banco de dados, envio de e-mails, pagamento e inteligência artificial. Não vendemos seus dados.",
   ] },
   { h: "Seus direitos", p: [
     "Pela Lei Geral de Proteção de Dados (LGPD), você pode pedir para ver, corrigir ou apagar os seus dados. Peça pelo botão de mensagens do Kortes. Podemos precisar manter registros de pagamento pelo prazo que a lei exige.",
@@ -30,5 +36,5 @@ const SECTIONS = [
 ];
 
 export default function PrivacyPage() {
-  return <LegalPage title="Privacidade" updated="21 de dezembro de 2026" sections={SECTIONS} />;
+  return <LegalPage title="Privacidade" updated="26 de dezembro de 2026" sections={SECTIONS} />;
 }

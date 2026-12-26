@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import postgres from "postgres";
 
 // One client per server instance. Neon/Vercel Postgres and a local Postgres both work.
@@ -166,6 +167,31 @@ ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS account_id uuid REFERENCES 
 UPDATE support_threads t SET account_id = a.id FROM accounts a
   WHERE t.account_id IS NULL AND (t.license_hash = a.license_hash OR lower(t.license_name) = a.email);
 CREATE INDEX IF NOT EXISTS support_threads_account ON support_threads (account_id, updated_at DESC);
+-- Visitors of the site, one row per browser under a random id (lib/flow.ts, Painel → Ao vivo).
+CREATE TABLE IF NOT EXISTS visitors (
+  id uuid PRIMARY KEY,
+  source text NOT NULL DEFAULT 'direto',
+  campaign text NOT NULL DEFAULT '',
+  device text NOT NULL DEFAULT '',
+  region text NOT NULL DEFAULT '',
+  landing text NOT NULL DEFAULT '/',
+  path text NOT NULL DEFAULT '/',
+  section text NOT NULL DEFAULT '',
+  visits integer NOT NULL DEFAULT 1,
+  first_seen_at timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  left_at timestamptz,
+  plans_at timestamptz,
+  download_at timestamptz,
+  sent_at timestamptz,
+  checkout_at timestamptz,
+  checkout_plan text NOT NULL DEFAULT '',
+  thanks_at timestamptz,
+  purchase_at timestamptz,
+  account_id uuid REFERENCES accounts(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS visitors_seen ON visitors (last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS payment_events_email ON payment_events (email, created_at DESC);
 CREATE TABLE IF NOT EXISTS rate_limits (
   key text PRIMARY KEY,
   hits integer NOT NULL DEFAULT 0,
@@ -173,10 +199,28 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 );
 `;
 
+/**
+ * Creates what is missing, once per version of SCHEMA: later cold starts only check that it
+ * was done, instead of locking every table again. The lock keeps two instances from doing it at once.
+ */
+async function ensureSchema(sql: postgres.Sql) {
+  const version = createHash("sha256").update(SCHEMA).digest("hex");
+  const [found] = await sql<{ name: string | null }[]>`SELECT to_regclass('site_schema')::text AS name`;
+  if (found.name) {
+    const [done] = await sql`SELECT 1 FROM site_schema WHERE version = ${version}`;
+    if (done) return;
+  }
+  // One simple query is one transaction: all of it, or nothing.
+  await sql.unsafe(`SELECT pg_advisory_xact_lock(731042501);
+${SCHEMA}
+CREATE TABLE IF NOT EXISTS site_schema (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO site_schema (version) VALUES ('${version}') ON CONFLICT DO NOTHING;`);
+}
+
 /** The database, with its tables created on first use (no migration step to run). */
 export async function db(): Promise<postgres.Sql> {
   const sql = client();
-  globalForDb.kortesSchema ??= sql.unsafe(SCHEMA).then(() => undefined).catch((error) => {
+  globalForDb.kortesSchema ??= ensureSchema(sql).catch((error) => {
     globalForDb.kortesSchema = undefined;
     throw error;
   });

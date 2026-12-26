@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from ..config import get_config
-from ..media.ffmpeg import known_source_duration
-from ..media.transcription import update_transcript_cache
+from ..media.ffmpeg import ffprobe_duration, known_source_duration
+from ..media.transcription import load_cached_transcript_data, update_transcript_cache
 from ..media_storage import MediaStorage
 from ..utils.async_helpers import run_in_thread
 from ..youtube_sections import download_youtube_section
@@ -24,6 +24,15 @@ from ..youtube_utils import cleanup_downloaded_files, get_youtube_video_id
 logger = logging.getLogger(__name__)
 
 RenderSource = Tuple[Path, float]
+
+
+def is_reusable_download(path: Path) -> bool:
+    """Whether another clip's edit would find this whole-video download.
+
+    yt-dlp writes ``TEMP_DIR/<id>.mp4``, where ``ClipSource.for_task`` looks.
+    Apify gives every download a folder of its own, so nothing finds it again.
+    """
+    return Path(path).parent.resolve() == Path(get_config().temp_dir).resolve()
 
 
 class ClipSource:
@@ -75,10 +84,21 @@ class ClipSource:
             raise ValueError("Não foi possível baixar o vídeo original")
         self.full_video = Path(downloaded)
         self.downloaded_full = True
-        if self.timing_path.suffix != ".m4a":
-            # Edits after the task: the full video now is the timing source too.
-            self.timing_path = self.full_video
+        if self.timing_path.suffix != ".m4a" and self.timing_path != self.full_video:
+            await run_in_thread(self._use_full_video_timing)
         return self.full_video
+
+    def _use_full_video_timing(self) -> None:
+        """Edits after the task: the full video now is the timing source too,
+        unless the word timings are elsewhere (Apify downloads to its own folder)."""
+        if not load_cached_transcript_data(self.timing_path):
+            self.timing_path = self.full_video
+        elif not known_source_duration(self.timing_path):
+            # No video sits next to those timings, so the duration goes on record there.
+            try:
+                update_transcript_cache(self.timing_path, source_duration=ffprobe_duration(self.full_video))
+            except RuntimeError:
+                logger.warning("Could not read the downloaded video's duration")
 
     async def render_source(self, start: float, end: float) -> Optional[RenderSource]:
         """Picture for [start, end] of the source; None means use timing_path itself."""
@@ -105,7 +125,10 @@ class ClipSource:
             path.unlink(missing_ok=True)
 
     def close(self, delete_full: bool = True) -> None:
-        if self.downloaded_full and delete_full and self.full_video and self.video_id:
+        """Delete a whole-video download; ``delete_full=False`` keeps one other clips can reuse."""
+        if not (self.downloaded_full and self.full_video and self.video_id):
+            return
+        if delete_full or not is_reusable_download(self.full_video):
             try:
                 MediaStorage().save_youtube_metadata(self.video_id, self.full_video)
             except Exception:

@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from src.config import Config
 from src.media.ffmpeg import ffprobe_duration
+from src.media.transcription import load_cached_transcript_data
 from src.services.clip_source import ClipSource
 
 URL = "https://www.youtube.com/watch?v=abc123DEF45"
@@ -54,6 +56,52 @@ async def test_a_failed_section_falls_back_to_one_full_download(tmp_path):
     download.assert_awaited_once()
     source.release((full, 0.0))
     assert full.exists()  # the shared full video is not a section
+
+
+def apify_download(tmp_path):
+    """Apify gives each download a folder of its own, away from the word timings."""
+    folder = tmp_path / "apify-abc123DEF45-x"
+    folder.mkdir()
+    full = folder / "abc123DEF45.mp4"
+    full.write_bytes(b"x")
+    return full
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial_download", [True, False])
+async def test_a_full_download_in_its_own_folder_keeps_the_word_timings(tmp_path, monkeypatch, partial_download):
+    config = Config()
+    config.temp_dir = str(tmp_path)
+    config.youtube_partial_download = partial_download
+    monkeypatch.setattr("src.services.clip_source.get_config", lambda: config)
+    monkeypatch.setattr("src.youtube_utils.get_config", lambda: config)
+    monkeypatch.setattr("src.services.clip_source.download_youtube_section", lambda *_: None)
+    monkeypatch.setattr("src.services.clip_source.ffprobe_duration", lambda _: 7200.0)
+    word = {"text": "oi", "start": 0, "end": 300}
+    path = timing(tmp_path, words=[word])
+    full = apify_download(tmp_path)
+    monkeypatch.setattr("src.services.video_service.VideoService.download_video", AsyncMock(return_value=full))
+
+    source = await ClipSource.for_task(None, URL, "youtube")
+    assert await source.render_source(10.0, 70.0) == (full, 0.0)
+
+    assert load_cached_transcript_data(source.timing_path)["words"] == [word]
+    # The timing path has no video of its own: its duration must be on record.
+    assert ffprobe_duration(source.timing_path) == 7200.0
+    source.close()
+    assert not full.parent.exists()
+    assert path.with_suffix(".transcript_cache.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_full_download_becomes_the_timing_source_without_word_timings(tmp_path):
+    full = apify_download(tmp_path)
+    source = ClipSource(tmp_path / "abc123DEF45.mp4", URL, sections=True)
+    with patch("src.services.clip_source.download_youtube_section", return_value=None), patch(
+        "src.services.video_service.VideoService.download_video", AsyncMock(return_value=full)
+    ):
+        await source.render_source(10.0, 70.0)
+    assert source.timing_path == full
 
 
 @pytest.mark.asyncio

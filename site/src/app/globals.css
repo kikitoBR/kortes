@@ -209,6 +209,19 @@ code { font-family: ui-monospace, "Cascadia Code", monospace; font-size: 12px; b
 .list a.item:hover { border-color: color-mix(in srgb, var(--brand) 55%, var(--border)); transform: translateY(-1px); }
 .list a.item strong { font-size: 15px; }
 
+.picks { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+.picks legend { padding: 0; margin-bottom: 8px; font-size: 14px; font-weight: 600; }
+.pick { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 14px; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.pick:hover { border-color: var(--border-strong); }
+.pick:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.pick:has(input:disabled) { opacity: 0.5; cursor: default; }
+.pick input { width: 16px; min-height: 0; height: 16px; flex: none; accent-color: var(--brand); }
+.pick span { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.pick strong { font-size: 14px; }
+.pick small { font-size: 12.5px; font-weight: 400; color: var(--muted); }
+.pick b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.sending { gap: 8px; padding: 16px 18px; }
+
 .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: var(--bg-2); color: var(--muted); border: 1px solid var(--border); white-space: nowrap; }
 .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.8; }
 .badge.open, .badge.pro { background: var(--brand-soft); color: var(--brand-ink); border-color: transparent; }

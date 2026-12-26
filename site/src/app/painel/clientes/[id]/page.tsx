@@ -1,10 +1,14 @@
+import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { accountById, FREE_CLIPS, FREE_CLIPS_PER_VIDEO, isPro, PLAN_LABELS, PLANS } from "@/lib/accounts";
 import { ConfirmButton } from "../../confirm-button";
+import { SubmitButton } from "../../submit-button";
 import { LINK_COOKIE } from "../link-cookie";
 import { eventLabel } from "@/lib/payments";
+import { MESSAGE_MAX, STATUS_LABELS } from "@/lib/support";
+import { sendToCustomer } from "../../actions";
 import { dateValue, formatDate, painelDb, SetupNotice, Shell } from "../../shell";
 import { Icon } from "../../../brand";
 import { addFreeClips, changePlan, makeResetLink, releaseDevice, resetFreeClips, saveNotes, toggleBlock } from "../actions";
@@ -45,6 +49,8 @@ export default async function ClientPage({ params, searchParams }: {
     FROM cut_jobs WHERE account_id = ${account.id}`;
   const payments = await sql<{ event: string; result: string; created_at: Date }[]>`
     SELECT event, result, created_at FROM payment_events WHERE email = ${account.email} ORDER BY created_at DESC LIMIT 20`;
+  const threads = await sql<{ id: string; subject: string; status: string; updated_at: Date }[]>`
+    SELECT id, subject, status, updated_at FROM support_threads WHERE account_id = ${account.id} ORDER BY updated_at DESC LIMIT 10`;
   const limit = FREE_CLIPS + (extra?.extra_clips ?? 0);
   const used = clips.reduce((sum, c) => sum + c.clips, 0);
   const until = dateValue(account.plan_until);
@@ -100,6 +106,35 @@ export default async function ClientPage({ params, searchParams }: {
             <p className="muted small">{account.device ? "A conta só entra neste PC. Libere para o cliente trocar de computador." : "O próximo login prende a conta ao computador."}</p>
             <form action={releaseDevice}>{hidden}<ConfirmButton className="ghost" disabled={!account.device} message="Liberar a troca de PC? O Kortes sai da conta neste computador.">Liberar troca de PC</ConfirmButton></form>
           </div>
+        </div>
+
+        <div className="card stack">
+          <h2 className="card-title"><Icon name="inbox" /> Mensagens</h2>
+          {account.status === "blocked" ? (
+            <p className="muted small">A conta está bloqueada: desbloqueie para mandar mensagem.</p>
+          ) : (
+            <form action={sendToCustomer} className="stack">
+              {hidden}<input type="hidden" name="batch" value={randomUUID()} />
+              <label>
+                Mensagem para este cliente
+                <textarea name="message" rows={3} maxLength={MESSAGE_MAX} required placeholder="A primeira linha vira o título da conversa no app." />
+              </label>
+              <div className="row">
+                <SubmitButton>Enviar mensagem</SubmitButton>
+                <span className="muted small">{account.password_hash ? "Aparece no botão de suporte do app, e o cliente pode responder." : "Ainda não entrou no app: só vai ver quando entrar."}</span>
+              </div>
+            </form>
+          )}
+          {threads.length ? (
+            <ul className="history">
+              {threads.map((t) => (
+                <li key={t.id}>
+                  <Link href={`/painel/mensagens/${t.id}`} style={{ minWidth: 0, overflowWrap: "anywhere" }}>{t.subject}</Link>
+                  <span className="muted" style={{ whiteSpace: "nowrap" }}>{STATUS_LABELS[t.status] ?? t.status} · {formatDate(t.updated_at)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
 
         <div className="card stack">

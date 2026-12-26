@@ -12,7 +12,12 @@ export async function GET(request: Request) {
   try {
     const customer = await customerFrom(request);
     const sql = await db();
-    return json({ threads: await threadsFor(sql, await ownerOf(sql, customer.hash)) });
+    const owner = await ownerOf(sql, customer.hash);
+    // Painel → Mensagens → Enviadas shows which messages reached the customer's app.
+    if (owner.accountId) {
+      await sql`UPDATE support_threads SET delivered_at = now() WHERE account_id = ${owner.accountId} AND batch IS NOT NULL AND delivered_at IS NULL`;
+    }
+    return json({ threads: await threadsFor(sql, owner) });
   } catch (error) {
     return errorResponse(error);
   }

@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createSessionValue, isValidSession, passwordMatches, returnPath, SESSION_COOKIE, SESSION_DAYS } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { GROUPS, groupMembers, isGroup, sendMessage } from "@/lib/outreach";
 import { clientIp, underLimit } from "@/lib/rate-limit";
 import { isValidHref, MESSAGE_MAX } from "@/lib/support";
 
@@ -81,6 +82,46 @@ export async function deleteThread(form: FormData) {
   await sql`DELETE FROM support_threads WHERE id = ${id}`;
   revalidatePath("/painel");
   redirect("/painel");
+}
+
+/** A new conversation with one customer (Painel → Clientes → a conta). */
+export async function sendToCustomer(form: FormData) {
+  await requireAdmin();
+  const id = text(form, "account");
+  const batch = text(form, "batch");
+  const body = text(form, "message");
+  if (!isId(id) || !isId(batch) || !body) return;
+  const sql = await db();
+  const sent = await sendMessage(sql, { batch, label: "", accounts: [id], body });
+  revalidatePath("/painel");
+  revalidatePath(`/painel/clientes/${id}`);
+  redirect(`/painel/clientes/${id}?aviso=${encodeURIComponent(sent ? "Mensagem enviada. Ela aparece no botão de suporte do app." : "Essa mensagem já tinha sido enviada.")}`);
+}
+
+/** The same message to a group, one conversation per person (Painel → Mensagens → Nova mensagem). */
+export async function sendToGroup(form: FormData) {
+  await requireAdmin();
+  const group = text(form, "group");
+  const batch = text(form, "batch");
+  const body = text(form, "message");
+  if (!isGroup(group) || !isId(batch) || !body) return;
+  const sql = await db();
+  const accounts = (await groupMembers(sql))[group].map((a) => a.id);
+  const sent = await sendMessage(sql, { batch, label: GROUPS[group].label, accounts, body });
+  revalidatePath("/painel");
+  redirect(`/painel?status=sent&enviadas=${sent}`);
+}
+
+/** Takes a sending back from the app of everyone who has not answered it. */
+export async function deleteSending(form: FormData) {
+  await requireAdmin();
+  const batch = text(form, "batch");
+  if (!isId(batch)) return;
+  const sql = await db();
+  await sql`
+    DELETE FROM support_threads t WHERE t.batch = ${batch}
+      AND NOT EXISTS (SELECT 1 FROM support_messages m WHERE m.thread_id = t.id AND m.author = 'customer')`;
+  revalidatePath("/painel");
 }
 
 function announcementFrom(form: FormData) {

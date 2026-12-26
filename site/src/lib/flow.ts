@@ -80,6 +80,30 @@ export type Visitor = {
 export type StageAccount = { id: string; email: string; name: string; seen: Date | null; cutting: boolean };
 export type StageKey = "first_login" | "no_cut" | "free" | "exhausted" | "pro" | "expired";
 
+/** Every account that is not blocked, by where it is on the way to Pro. */
+export async function accountsByStage(sql: postgres.Sql) {
+  const accounts = await sql<{ id: string; email: string; name: string; plan: Plan; plan_until: Date | null; has_password: boolean; seen: Date | null; jobs: boolean; cutting: boolean; used: number; extra: number }[]>`
+    SELECT a.id, a.email, a.name, a.plan, a.plan_until, (a.password_hash IS NOT NULL) AS has_password,
+      COALESCE(a.last_seen_at, a.last_login_at, a.created_at) AS seen,
+      EXISTS (SELECT 1 FROM cut_jobs j WHERE j.account_id = a.id) OR EXISTS (SELECT 1 FROM free_clips c WHERE c.account_id = a.id) AS jobs,
+      EXISTS (SELECT 1 FROM cut_jobs j WHERE j.account_id = a.id AND j.clips IS NULL AND j.created_at > now() - interval '12 hours') AS cutting,
+      COALESCE((SELECT sum(c.clips) FROM free_clips c WHERE c.device = a.device AND a.device <> ''), 0)::int AS used,
+      COALESCE((SELECT d.extra_clips FROM free_devices d WHERE d.device = a.device), 0)::int AS extra
+    FROM accounts a WHERE a.status <> 'blocked' ORDER BY cutting DESC, seen DESC NULLS LAST`;
+  const stages: Record<StageKey, StageAccount[]> = { first_login: [], no_cut: [], free: [], exhausted: [], pro: [], expired: [] };
+  for (const a of accounts) {
+    const pro = isPro(a);
+    const key: StageKey = pro
+      ? a.has_password ? (a.jobs ? "pro" : "no_cut") : "first_login"
+      : a.plan !== "free" ? "expired"
+      : !a.has_password ? "first_login"
+      : a.used >= FREE_CLIPS + a.extra ? "exhausted"
+      : a.jobs ? "free" : "no_cut";
+    stages[key].push({ id: a.id, email: a.email, name: a.name, seen: a.seen, cutting: a.cutting });
+  }
+  return stages;
+}
+
 /** Everything the page shows, for a period that ends now. */
 export async function flowData(sql: postgres.Sql, period: Period) {
   const [{ since }] = await sql<{ since: Date }[]>`
@@ -90,7 +114,7 @@ export async function flowData(sql: postgres.Sql, period: Period) {
   const paying = sql`(COALESCE(checkout_at > now() - interval '20 minutes', false) AND NOT ${online}
     AND COALESCE(GREATEST(thanks_at, purchase_at), '-infinity') < checkout_at)`;
 
-  const [[site], [app], sources, visitors, accounts, unpaid] = await Promise.all([
+  const [[site], [app], sources, visitors, stages, unpaid] = await Promise.all([
     sql<{ visitors: number; plans: number; download: number; checkout: number; looked: number; online: number; paying: number }[]>`
       SELECT count(*)::int AS visitors,
         count(*) FILTER (WHERE plans_at >= ${since})::int AS plans,
@@ -111,14 +135,7 @@ export async function flowData(sql: postgres.Sql, period: Period) {
     sql<Visitor[]>`
       SELECT *, ${online} AS online, ${paying} AS paying FROM visitors WHERE last_seen_at >= ${since}
       ORDER BY ${online} DESC, last_seen_at DESC LIMIT 500`,
-    sql<{ id: string; email: string; name: string; plan: Plan; plan_until: Date | null; has_password: boolean; seen: Date | null; jobs: boolean; cutting: boolean; used: number; extra: number }[]>`
-      SELECT a.id, a.email, a.name, a.plan, a.plan_until, (a.password_hash IS NOT NULL) AS has_password,
-        COALESCE(a.last_seen_at, a.last_login_at, a.created_at) AS seen,
-        EXISTS (SELECT 1 FROM cut_jobs j WHERE j.account_id = a.id) OR EXISTS (SELECT 1 FROM free_clips c WHERE c.account_id = a.id) AS jobs,
-        EXISTS (SELECT 1 FROM cut_jobs j WHERE j.account_id = a.id AND j.clips IS NULL AND j.created_at > now() - interval '12 hours') AS cutting,
-        COALESCE((SELECT sum(c.clips) FROM free_clips c WHERE c.device = a.device AND a.device <> ''), 0)::int AS used,
-        COALESCE((SELECT d.extra_clips FROM free_devices d WHERE d.device = a.device), 0)::int AS extra
-      FROM accounts a WHERE a.status <> 'blocked' ORDER BY cutting DESC, seen DESC NULLS LAST`,
+    accountsByStage(sql),
     // Checkouts that stopped half-way, whose buyer has not paid since.
     sql<{ email: string; event: string; name: string | null; phone: string | null; created_at: Date }[]>`
       SELECT * FROM (
@@ -132,16 +149,5 @@ export async function flowData(sql: postgres.Sql, period: Period) {
       ORDER BY created_at DESC LIMIT 200`,
   ]);
 
-  const stages: Record<StageKey, StageAccount[]> = { first_login: [], no_cut: [], free: [], exhausted: [], pro: [], expired: [] };
-  for (const a of accounts) {
-    const pro = isPro(a);
-    const key: StageKey = pro
-      ? a.has_password ? (a.jobs ? "pro" : "no_cut") : "first_login"
-      : a.plan !== "free" ? "expired"
-      : !a.has_password ? "first_login"
-      : a.used >= FREE_CLIPS + a.extra ? "exhausted"
-      : a.jobs ? "free" : "no_cut";
-    stages[key].push({ id: a.id, email: a.email, name: a.name, seen: a.seen, cutting: a.cutting });
-  }
   return { since, site, app, sources, visitors, stages, unpaid };
 }

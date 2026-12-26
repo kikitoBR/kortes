@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { errorResponse, json } from "@/lib/http";
 import { customerFrom } from "@/lib/license";
 import { notifyNewMessage } from "@/lib/notify";
-import { CATEGORIES, MESSAGE_MAX } from "@/lib/support";
+import { categoryLabel, MESSAGE_MAX } from "@/lib/support";
 import { cleanBody, ownedBy, ownerOf, threadsFor, underRateLimit } from "../../thread";
 
 export const dynamic = "force-dynamic";
@@ -32,7 +32,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       WHERE id = ${id}`;
     await notifyNewMessage({
       customer: customer.name,
-      category: CATEGORIES[thread.category as keyof typeof CATEGORIES] ?? String(thread.category),
+      category: categoryLabel(String(thread.category)),
       body,
       threadId: id,
       isNew: false,

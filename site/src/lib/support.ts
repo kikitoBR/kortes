@@ -7,6 +7,10 @@ export const CATEGORIES = {
 
 export type Category = keyof typeof CATEGORIES;
 
+/** The panel's name for a conversation's type ("team" = started from the panel). */
+export const categoryLabel = (category: string) =>
+  category === "team" ? "Enviada por você" : isCategory(category) ? CATEGORIES[category] : category;
+
 export const STATUS_LABELS: Record<string, string> = {
   open: "Aguardando você",
   answered: "Respondida",
@@ -16,7 +20,7 @@ export const STATUS_LABELS: Record<string, string> = {
 export const MESSAGE_MAX = 4000;
 
 export function isCategory(value: unknown): value is Category {
-  return typeof value === "string" && value in CATEGORIES;
+  return typeof value === "string" && Object.hasOwn(CATEGORIES, value);
 }
 
 export function subjectFrom(body: string): string {

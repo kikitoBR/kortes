@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { CATEGORIES, STATUS_LABELS } from "@/lib/support";
+import { categoryLabel, STATUS_LABELS } from "@/lib/support";
 import { Icon } from "../../../brand";
 import { deleteThread, reply, setThreadStatus } from "../../actions";
 import { ConfirmButton } from "../../confirm-button";
@@ -14,7 +14,7 @@ export default async function Conversa({ params }: { params: Promise<{ id: strin
   const [thread] = await sql`SELECT * FROM support_threads WHERE id = ${id}`;
   if (!thread) notFound();
   const messages = await sql`SELECT author, body, created_at FROM support_messages WHERE thread_id = ${id} ORDER BY created_at`;
-  const [others] = await sql`SELECT count(*)::int AS n FROM support_threads WHERE (license_hash = ${thread.license_hash} OR account_id = ${thread.account_id}) AND id <> ${id}`;
+  const [others] = await sql`SELECT count(*)::int AS n FROM support_threads WHERE ((license_hash = ${thread.license_hash} AND license_hash <> '') OR account_id = ${thread.account_id}) AND id <> ${id}`;
 
   return (
     <Shell active="mensagens">
@@ -48,11 +48,11 @@ export default async function Conversa({ params }: { params: Promise<{ id: strin
         <aside className="card stack">
           <dl className="meta">
             <dt>Cliente</dt><dd>{thread.account_id ? <Link href={`/painel/clientes/${thread.account_id}`}>{(thread.license_name as string) || "ver conta"}</Link> : (thread.license_name as string) || "sem nome"}</dd>
-            <dt>Tipo</dt><dd>{CATEGORIES[thread.category as keyof typeof CATEGORIES] ?? (thread.category as string)}</dd>
+            <dt>Tipo</dt><dd>{categoryLabel(thread.category as string)}</dd>
             <dt>Contato</dt><dd>{(thread.contact as string) || "—"}</dd>
             <dt>Versão</dt><dd>{(thread.app_version as string) || "—"}</dd>
             <dt>PC</dt><dd><code>{((thread.device as string) || "—").slice(0, 12)}</code></dd>
-            <dt>Licença</dt><dd><code>{(thread.license_hash as string).slice(0, 12)}</code></dd>
+            <dt>Licença</dt><dd><code>{(thread.license_hash as string).slice(0, 12) || "—"}</code></dd>
             <dt>Aberta</dt><dd>{formatDate(thread.created_at as Date)}</dd>
             <dt>Outras</dt><dd>{others.n as number} conversa{(others.n as number) === 1 ? "" : "s"}</dd>
           </dl>

@@ -167,6 +167,11 @@ ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS account_id uuid REFERENCES 
 UPDATE support_threads t SET account_id = a.id FROM accounts a
   WHERE t.account_id IS NULL AND (t.license_hash = a.license_hash OR lower(t.license_name) = a.email);
 CREATE INDEX IF NOT EXISTS support_threads_account ON support_threads (account_id, updated_at DESC);
+-- Conversations started from the panel (lib/outreach.ts): what was sent together, and when the app got it.
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS batch uuid;
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS batch_label text NOT NULL DEFAULT '';
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS delivered_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS support_threads_batch ON support_threads (batch, account_id) WHERE batch IS NOT NULL;
 -- Visitors of the site, one row per browser under a random id (lib/flow.ts, Painel → Ao vivo).
 CREATE TABLE IF NOT EXISTS visitors (
   id uuid PRIMARY KEY,

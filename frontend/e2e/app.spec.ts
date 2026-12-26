@@ -9,9 +9,9 @@ const seed = JSON.parse(
 
 async function signIn(page: import("@playwright/test").Page, email: string, password: string) {
   await page.goto("/sign-in");
-  await page.getByPlaceholder("Email").fill(email);
-  await page.getByPlaceholder("Password").fill(password);
-  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.getByPlaceholder("E-mail").fill(email);
+  await page.getByPlaceholder("Senha").fill(password);
+  await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL("**/");
 }
 
@@ -22,32 +22,33 @@ test("regular user can browse seeded tasks and save preferences", async ({ page 
   await signIn(page, seed.regular.email, seed.regular.password);
 
   await page.goto("/list");
-  await expect(page.getByText(seed.completedSourceTitle)).toBeVisible();
+  // The list loads through an API route that also compiles on its first request.
+  await expect(page.getByText(seed.completedSourceTitle)).toBeVisible({ timeout: 15_000 });
 
   await page.goto(`/tasks/${seed.completedTaskId}`);
-  await page.getByRole("button", { name: "Preview Clip 1", exact: true }).click();
+  await page.getByRole("button", { name: "Pré-visualizar Clipe 1", exact: true }).click();
   const preview = page.getByRole("dialog");
   await expect(preview.getByText("This is a seeded clip", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(preview).not.toBeVisible();
 
   await page.goto("/settings");
-  await page.getByRole("switch", { name: /completion emails/i }).click();
-  await page.getByRole("button", { name: /save preferences/i }).click();
+  await page.getByRole("switch", { name: /e-mails de conclusão/i }).click();
+  await page.getByRole("button", { name: /salvar preferências/i }).click();
   // The save round-trips through a freshly compiled API route in CI.
-  await expect(page.getByText(/preferences saved/i)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/preferências salvas/i)).toBeVisible({ timeout: 15_000 });
 
   await page.goto("/admin");
-  await expect(page.getByText(/not an admin/i)).toBeVisible();
+  await expect(page.getByText(/não possui privilégios de administrador/i)).toBeVisible();
 });
 
 test("admin user can access the admin dashboard", async ({ page }) => {
   await signIn(page, seed.admin.email, seed.admin.password);
 
   await page.goto("/admin");
-  await expect(page.getByText(/admin dashboard/i)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Painel Administrativo", exact: true })).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: /currently processing tasks/i }),
+    page.getByRole("heading", { name: /tarefas em processamento/i }),
   ).toBeVisible();
 });
 
@@ -57,16 +58,16 @@ test("social publishing explains missing configuration without breaking task pag
 
   // With no provider configured, clips offer no Publish action at all.
   await page.goto(`/tasks/${seed.completedTaskId}`);
-  await page.getByRole("button", { name: "Preview Clip 1", exact: true }).click();
+  await page.getByRole("button", { name: "Pré-visualizar Clipe 1", exact: true }).click();
   const preview = page.getByRole("dialog");
   await expect(preview.getByText("This is a seeded clip", { exact: true })).toBeVisible();
-  await expect(preview.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
+  await expect(preview.getByRole("button", { name: "Publicar", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   await page.goto("/settings/social");
-  await expect(page.getByRole("heading", { name: "Social accounts", exact: true })).toBeVisible();
-  await expect(page.getByText("Not configured on this server.", { exact: true })).toHaveCount(3);
-  await expect(page.getByText("No accounts connected yet.", { exact: true })).toBeVisible();
-  await expect(page.getByText("Failed to load social accounts")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Contas sociais", exact: true })).toBeVisible();
+  await expect(page.getByText("Não configurado neste servidor.", { exact: true })).toHaveCount(3);
+  await expect(page.getByText("Nenhuma conta conectada ainda.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Falha ao carregar contas sociais")).toHaveCount(0);
   await page.screenshot({ path: "test-results/social-accounts-unconfigured.png", fullPage: true });
 });

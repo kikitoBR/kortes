@@ -4,7 +4,7 @@ import asyncio
 import os
 import time
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import urlsplit
@@ -79,7 +79,7 @@ def test_references_cannot_escape_storage_scope(storage, reference):
 
 def test_source_ownership_is_checked_before_contacting_s3(storage):
     url = f"upload://s3/{owner_key('owner')}/upload/video.mp4"
-    with pytest.raises(ValueError, match="belong"):
+    with pytest.raises(ValueError, match="não pertence"):
         storage.validate_source(url, "someone-else")
     key = storage.parse(storage.source_reference(url))
     storage.client.objects[key] = b"video"
@@ -137,7 +137,7 @@ def test_multipart_rejects_truncated_completed_object(storage):
     storage._client = Mock()
     storage.client.head_object.return_value = {"ContentLength": 4, "Metadata": {"expected-size": "10"}}
     url = f"upload://s3/{owner_key('owner')}/upload/video.mp4"
-    with pytest.raises(ValueError, match="invalid size"):
+    with pytest.raises(ValueError, match="tamanho inválido"):
         storage.complete_upload("owner", {"video_path": url, "uploadId": "multipart",
             "parts": [{"partNumber": 1, "etag": "etag"}]})
     storage.client.delete_object.assert_called_once()
@@ -252,7 +252,7 @@ def test_orphan_scan_only_queues_individual_render_directories(storage, relative
             if key.startswith(Prefix) else []}
     storage.client.get_paginator = Mock(return_value=SimpleNamespace(paginate=paginate))
     candidates = list(orphan_candidates(storage))
-    assert candidates == ([(storage.reference(str(Path(key).parent)), True)] if expected else [])
+    assert candidates == ([(storage.reference(str(PurePosixPath(key).parent)), True)] if expected else [])
 
 
 def test_transient_head_failure_keeps_a_completed_upload_for_retry(storage):
@@ -274,7 +274,7 @@ def test_part_refresh_preserves_owner_boundary_and_accepts_new_credentials(stora
     storage.client.generate_presigned_url.return_value = "https://storage/new-signature"
     url = f"upload://s3/{owner_key('owner')}/upload/video.mp4"
     payload = {"video_path": url, "uploadId": "multipart", "partNumbers": [2]}
-    with pytest.raises(ValueError, match="belong"):
+    with pytest.raises(ValueError, match="não pertence"):
         storage.refresh_upload_parts("someone-else", payload, size=PART_BYTES+1)
     storage.client.generate_presigned_url.assert_not_called()
     assert storage.refresh_upload_parts("owner", payload, size=PART_BYTES+1)["parts"] == [{"partNumber": 2, "url": "https://storage/new-signature"}]
@@ -413,7 +413,7 @@ async def test_failed_analysis_preserves_source_timings_and_retries_upload(stora
     storage.client.upload_file = upload
     storage.sync_source_metadata()
     assert not (path.parent / ".metadata-pending").exists()
-    assert b"Paid transcription" in storage.client.objects[str(Path(key).with_suffix(".transcript_cache.json"))]
+    assert b"Paid transcription" in storage.client.objects[str(PurePosixPath(key).with_suffix(".transcript_cache.json"))]
 
 
 def test_optional_reader_blocks_lease_release_until_metadata_read_finishes(storage):
@@ -421,7 +421,7 @@ def test_optional_reader_blocks_lease_release_until_metadata_read_finishes(stora
     from src import file_lock as fcntl
     key = storage.key("clips", "task", "upload", "video.mp4")
     storage.client.objects[key] = b"video"
-    storage.client.objects[str(Path(key).with_suffix(".source_map.json"))] = b'{}'
+    storage.client.objects[str(PurePosixPath(key).with_suffix(".source_map.json"))] = b'{}'
     with storage.read_path(storage.reference(key), metadata_only=True) as path:
         handle = (path.parent / ".lease").open("a")
         fcntl.flock(handle, fcntl.LOCK_SH)

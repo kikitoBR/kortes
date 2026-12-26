@@ -31,31 +31,31 @@ test("free users explore first and see plans when they generate", async ({ page 
   await page.goto("/");
   // The authenticated home page is lazy-loaded and compiled on its first visit.
   await expect(
-    page.getByRole("main").getByText("Pick a plan to start clipping", { exact: true }),
+    page.getByRole("main").getByText("Escolha um plano para começar a criar cortes", { exact: true }),
   ).toBeVisible({ timeout: 15_000 });
   await page.screenshot({ path: "test-results/upgrade-home-free.png" });
 
   await page.getByRole("textbox").first().fill("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-  await page.getByRole("button", { name: "Generate clips" }).click();
+  await page.getByRole("button", { name: "Gerar clipes" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Turn long videos into ready-to-post clips")).toBeVisible();
+  await expect(dialog.getByText("Transforme vídeos longos em clipes prontos para postar")).toBeVisible();
   await expect(dialog.getByRole("radio")).toHaveCount(2);
   await page.waitForTimeout(2200);
   await page.screenshot({ path: "test-results/upgrade-dialog-free.png" });
 
-  await dialog.getByRole("button", { name: "Maybe later" }).click();
+  await dialog.getByRole("button", { name: "Talvez mais tarde" }).click();
   await expect(dialog).toHaveCount(0);
 });
 
 test("Pro users at their limit are offered Scale, not told to pay", async ({ page }) => {
   await mockApp(page, proAtLimit);
   await page.goto("/");
-  await expect(page.getByText("You've clipped all 50 videos this period")).toBeVisible();
-  await expect(page.getByText(/requires a paid plan/)).toHaveCount(0);
-  await page.getByRole("button", { name: "Get Scale" }).click();
+  await expect(page.getByText("Você já cortou todos os 50 vídeos deste período")).toBeVisible();
+  await expect(page.getByText(/Escolha um plano/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Assinar Scale" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Current plan")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: /Continue with Scale/ })).toBeVisible();
+  await expect(dialog.getByText("Plano atual")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /Continuar com Scale/ })).toBeVisible();
   await page.waitForTimeout(2200);
   await page.screenshot({ path: "test-results/upgrade-dialog-limit.png" });
 });
@@ -68,8 +68,8 @@ test("a too-long video opens the Scale prompt instead of a dead-end error", asyn
   }));
   await page.goto("/");
   await page.getByRole("textbox").first().fill("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-  await page.getByRole("button", { name: "Generate clips" }).click();
-  await expect(page.getByRole("dialog").getByText("Scale can take this 2 h video")).toBeVisible();
+  await page.getByRole("button", { name: "Gerar clipes" }).click();
+  await expect(page.getByRole("dialog").getByText("Scale suporta este vídeo de 2 h")).toBeVisible();
   await page.waitForTimeout(2200);
   await page.screenshot({ path: "test-results/upgrade-dialog-too-long.png" });
 });
@@ -77,13 +77,13 @@ test("a too-long video opens the Scale prompt instead of a dead-end error", asyn
 test("settings shows Pro users the step up to Scale", async ({ page }) => {
   await mockApp(page, { ...summary, usage_count: 46, remaining: 4 });
   await page.goto("/settings#plan");
-  await expect(page.getByText("Get 6× more videos with Scale")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save Preferences" })).toHaveCount(0);
+  await expect(page.getByText("Obtenha 6× mais vídeos com o plano Scale")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Salvar preferências" })).toHaveCount(0);
   await page.locator("#plan").screenshot({ path: "test-results/upgrade-settings-pro.png" });
 
   await page.getByRole("switch").first().click();
-  await expect(page.getByText("Unsaved changes")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save Preferences" })).toBeVisible();
+  await expect(page.getByText("Alterações não salvas")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Salvar preferências" })).toBeVisible();
 });
 
 test("resuming past the limit opens the upgrade dialog", async ({ page }) => {
@@ -96,16 +96,16 @@ test("resuming past the limit opens the upgrade dialog", async ({ page }) => {
     json: { detail: { code: "SUBSCRIPTION_REQUIRED", message: "Plan usage limit reached", billing: proAtLimit } },
   }));
   await page.goto("/tasks/one");
-  await page.getByRole("button", { name: "Resume" }).click();
-  await expect(page.getByRole("dialog").getByText("You've clipped all 50 videos on Pro")).toBeVisible();
+  await page.getByRole("button", { name: "Retomar" }).click();
+  await expect(page.getByRole("dialog").getByText("Você usou todos os 50 vídeos no plano Pro")).toBeVisible();
 });
 
 test("locked custom fonts open a font-specific prompt", async ({ page }) => {
   await mockApp(page, free);
   await page.goto("/");
   await page.getByRole("button", { name: "Default" }).click();
-  await page.getByRole("button", { name: /Use your own fonts/ }).click();
-  await expect(page.getByRole("dialog").getByText("Captions in your brand's own font")).toBeVisible();
+  await page.getByRole("button", { name: /Use suas próprias fontes/ }).click();
+  await expect(page.getByRole("dialog").getByText("Legendas com a fonte da sua marca")).toBeVisible();
   await page.waitForTimeout(2200);
   await page.screenshot({ path: "test-results/upgrade-dialog-fonts.png" });
 });
@@ -114,7 +114,7 @@ test("sign-up shows the long-video-to-clips animation", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.route("**/api/auth/get-session**", (route) => route.fulfill({ json: null }));
   await page.goto("/sign-up");
-  await expect(page.getByText("podcast-episode-42.mp4", { exact: false })).toBeAttached();
+  await expect(page.getByText("episodio-podcast-42.mp4", { exact: false })).toBeAttached();
   await page.waitForTimeout(6500);
   await page.screenshot({ path: "test-results/auth-sign-up.png" });
 });

@@ -35,8 +35,8 @@ async def test_long_video_rejected_before_task_or_queue_creation(monkeypatch, cr
         await tasks.create_task(request, db=None)
     assert error.value.status_code == 422
     assert error.value.detail["code"] == "VIDEO_TOO_LONG"
-    assert "90 minutes" in error.value.detail["message"]
-    assert "No generation was used" in error.value.detail["message"]
+    assert "até 90 minutos" in error.value.detail["message"]
+    assert "Nenhuma geração foi usada" in error.value.detail["message"]
     service.create_task_with_source.assert_not_awaited()
     queue.enqueue_processing_job.assert_not_awaited()
 

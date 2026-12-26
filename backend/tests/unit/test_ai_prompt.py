@@ -1,10 +1,10 @@
 from types import SimpleNamespace
 
+import pytest
 from pydantic_ai.models.ollama import OllamaModel
 
 from src.ai import (
-    IDEAL_CLIP_MAX_SECONDS,
-    IDEAL_CLIP_MIN_SECONDS,
+    CLIP_DURATION_PROFILES,
     MIN_ACCEPTED_CLIP_SECONDS,
     TranscriptSegment,
     _build_transcript_model,
@@ -32,7 +32,8 @@ def test_system_prompt_enforces_grounding_rules():
     assert "Do not judge, moralize, or downgrade a segment" in (
         transcript_analysis_system_prompt
     )
-    assert f"{IDEAL_CLIP_MIN_SECONDS}-{IDEAL_CLIP_MAX_SECONDS} seconds" in (
+    # The creator picks the clip length, so the system prompt only defers to the task's.
+    assert "Every returned segment must fit the DURATION TARGET given in the task" in (
         transcript_analysis_system_prompt
     )
     assert "Bad picks include intros" in transcript_analysis_system_prompt
@@ -51,11 +52,24 @@ def test_build_transcript_analysis_prompt_requires_transcript_fidelity():
     assert "Do not merge separate non-contiguous moments into one segment." in prompt
     assert "If there is a tradeoff between \"viral\" and \"accurate\", choose accuracy." in prompt
     assert "Do not reject or penalize a segment simply because of the subject matter" in prompt
-    assert f"Most selected clips should be {IDEAL_CLIP_MIN_SECONDS}-{IDEAL_CLIP_MAX_SECONDS} seconds." in prompt
+    assert CLIP_DURATION_PROFILES["auto"]["selection_lines"] in prompt
     assert "viewer would understand and care without seeing the rest" in prompt
     assert "Return one valid JSON object and nothing else." in prompt
     assert "No Markdown, headings, bullets, code fences" in prompt
     assert "[00:12 - 00:21] A strong opening line" in prompt
+
+
+@pytest.mark.parametrize("choice", ["short", "medium", "long", "auto"])
+def test_prompt_names_only_the_chosen_clip_length(choice):
+    prompt = build_transcript_analysis_prompt(transcript="[00:12 - 00:21] Line", clip_duration=choice)
+
+    for name, profile in CLIP_DURATION_PROFILES.items():
+        assert (profile["selection_lines"] in prompt) is (name == choice)
+    chosen = CLIP_DURATION_PROFILES[choice]
+    assert (
+        f"Do not return segments shorter than {chosen['min_accepted']} seconds "
+        f"or longer than {chosen['max_accepted']} seconds."
+    ) in prompt
 
 
 def test_build_transcript_analysis_prompt_mentions_broll_only_when_enabled():
@@ -100,14 +114,20 @@ def test_transcript_span_helpers_repair_near_miss_durations():
                 "[00:00 - 00:10] Setup",
                 "[00:10 - 00:24] Short highlight",
                 "[00:24 - 00:36] Payoff",
-                "[00:36 - 01:20] Too much background",
+                "[00:36 - 01:20] Background",
+                "[01:20 - 01:55] Long tail",
+                "[01:55 - 02:40] Too much background",
             ]
         )
     )
 
     assert _extract_transcript_text(spans, 10, 36) == "Short highlight Payoff"
-    assert _choose_repaired_bounds(spans, 10, 24) == (10, 36)
-    assert _choose_repaired_bounds(spans, 0, 80) == (0, 36)
+    # Too short (14 s): grows to the range that adds the least and reaches the ideal length.
+    assert _choose_repaired_bounds(spans, 10, 24) == (0, 24)
+    # Within the accepted 15-135 s: nothing to repair.
+    assert _choose_repaired_bounds(spans, 0, 80) is None
+    # Too long (160 s): cut at the last line that ends inside the ideal 120 s.
+    assert _choose_repaired_bounds(spans, 0, 160) == (0, 115)
 
 
 def test_transcript_segment_normalizes_percent_relevance_score():

@@ -161,6 +161,6 @@ async def test_legacy_insert_fallback_retains_outer_task_lock(db_session, initia
 @pytest.mark.parametrize("status", ["queued", "processing"])
 async def test_active_processing_rejects_clip_edits(db_session, tmp_path, status):
     task_id, ids, _ = await make_task(db_session, tmp_path, status=status)
-    with pytest.raises(ValueError, match="processing to finish"):
+    with pytest.raises(ValueError, match="Espere o processamento terminar"):
         await TaskService(db_session, config=config_for(tmp_path)).split_clip(task_id, ids[0], 3)
     assert len(await ClipRepository.get_clips_by_task(db_session, task_id)) == 1

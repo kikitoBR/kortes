@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { GROUPS, groupMembers, isGroup, type GroupKey } from "@/lib/outreach";
 import { MESSAGE_MAX } from "@/lib/support";
+import { templatesFor } from "@/lib/templates";
 import { Icon } from "../../../brand";
 import { painelDb, SetupNotice, Shell } from "../../shell";
 import { GroupMessage } from "./form";
@@ -14,7 +15,7 @@ export default async function NovaMensagem({ searchParams }: { searchParams: Pro
   const sql = await painelDb();
   if (typeof sql === "string") return <Shell active="mensagens"><SetupNotice message={sql} /></Shell>;
   const members = await groupMembers(sql);
-  const groups = (Object.keys(GROUPS) as GroupKey[]).map((key) => ({ key, label: GROUPS[key].label, about: GROUPS[key].about, n: members[key].length }));
+  const groups = (Object.keys(GROUPS) as GroupKey[]).map((key) => ({ key, label: GROUPS[key].label, about: GROUPS[key].about, n: members[key].length, templates: templatesFor(GROUPS[key].stages) }));
   return (
     <Shell active="mensagens">
       <Link href="/painel" className="back"><Icon name="arrowLeft" size={15} /> Mensagens</Link>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Loader2, MessageSquare, Plus } from "lucide-react";
+import { ArrowLeft, Loader2, MessageSquare, Plus, X } from "lucide-react";
 import { KortesLoader } from "@/components/kortes-loader";
 import { toast } from "sonner";
 
@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 /**
  * Kortes Desktop: talk to support. Messages go to the Kortes site (through the
  * local backend, with this PC's license); replies written in the site's panel
- * show up here. A dot on the button marks a reply not seen yet.
+ * show up here. A message not seen yet marks the button and opens a card above it.
  */
 
 type Message = { id: string; author: "customer" | "admin"; body: string; createdAt: string };
@@ -49,29 +49,34 @@ const STATUS: Record<Thread["status"], string> = {
 };
 
 const SEEN_KEY = "kortes:support-seen";
+const CLOSED_KEY = "kortes:support-card-closed"; // the card was closed; the mark on the button stays
 const POLL_MS = 5 * 60 * 1000;
 
-function lastReplyAt(threads: Thread[]): string {
-  let latest = "";
+type Reply = { threadId: string; body: string; createdAt: string };
+
+function lastReply(threads: Thread[]): Reply | null {
+  let latest: Reply | null = null;
   for (const thread of threads) {
     for (const message of thread.messages) {
-      if (message.author === "admin" && message.createdAt > latest) latest = message.createdAt;
+      if (message.author === "admin" && (!latest || message.createdAt > latest.createdAt)) {
+        latest = { threadId: thread.id, body: message.body, createdAt: message.createdAt };
+      }
     }
   }
   return latest;
 }
 
-function readSeen(): string {
+function readMark(key: string): string {
   try {
-    return window.localStorage.getItem(SEEN_KEY) ?? "";
+    return window.localStorage.getItem(key) ?? "";
   } catch {
     return "";
   }
 }
 
-function writeSeen(value: string) {
+function writeMark(key: string, value: string) {
   try {
-    window.localStorage.setItem(SEEN_KEY, value);
+    window.localStorage.setItem(key, value);
   } catch {
     // Without storage the dot comes back on the next start; nothing else breaks.
   }
@@ -97,7 +102,8 @@ export function DesktopSupport() {
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "new" | string>("list");
-  const [unread, setUnread] = useState(false);
+  const [unread, setUnread] = useState<Reply | null>(null);
+  const [cardClosed, setCardClosed] = useState(false);
   const [category, setCategory] = useState("support");
   const [message, setMessage] = useState("");
   const [contact, setContact] = useState("");
@@ -105,12 +111,13 @@ export function DesktopSupport() {
 
   const apply = useCallback((items: Thread[], markSeen: boolean) => {
     setThreads(items);
-    const latest = lastReplyAt(items);
+    const latest = lastReply(items);
     if (markSeen) {
-      writeSeen(latest);
-      setUnread(false);
+      if (latest) writeMark(SEEN_KEY, latest.createdAt);
+      setUnread(null);
     } else {
-      setUnread(Boolean(latest) && latest > readSeen());
+      setUnread(latest && latest.createdAt > readMark(SEEN_KEY) ? latest : null);
+      setCardClosed(Boolean(latest) && latest!.createdAt <= readMark(CLOSED_KEY));
     }
   }, []);
 
@@ -140,8 +147,13 @@ export function DesktopSupport() {
     setOpen(next);
     if (next) {
       void load(true);
-      setView((current) => (current === "new" ? current : "list"));
+      setView((current) => (current === "new" ? current : unread?.threadId ?? "list"));
     }
+  };
+
+  const closeCard = () => {
+    if (unread) writeMark(CLOSED_KEY, unread.createdAt);
+    setCardClosed(true);
   };
 
   const send = async () => {
@@ -169,16 +181,39 @@ export function DesktopSupport() {
   const current = threads?.find((thread) => thread.id === view) ?? null;
 
   return (
+    <>
+    {unread && !open && !cardClosed && (
+      <div
+        role="status"
+        className="fixed bottom-20 right-5 z-50 w-80 max-w-[calc(100vw-2.5rem)] rounded-2xl border bg-background p-4 shadow-xl motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4 motion-safe:duration-300"
+      >
+        <div className="flex items-center gap-2">
+          <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full bg-brand text-white"><MessageSquare className="size-4" /></span>
+          <p className="flex-1 text-sm font-semibold">Mensagem da equipe Kortes</p>
+          <button type="button" aria-label="Fechar aviso" onClick={closeCard} className="-mr-1 rounded-md p-1 text-muted-foreground hover:text-foreground">
+            <X className="size-4" />
+          </button>
+        </div>
+        <p className="mt-2.5 line-clamp-4 whitespace-pre-line break-words text-sm text-muted-foreground">{unread.body.replace(/\n{2,}/g, "\n")}</p>
+        <Button size="sm" className="mt-3 w-full" onClick={() => changeOpen(true)}>Ler e responder</Button>
+        <span aria-hidden className="absolute -bottom-[7px] right-4 size-3 rotate-45 border-b border-r bg-background" />
+      </div>
+    )}
     <Sheet open={open} onOpenChange={changeOpen}>
       <SheetTrigger asChild>
         <Button
           size="icon"
-          aria-label={unread ? "Suporte (resposta nova)" : "Suporte e feedback"}
+          aria-label={unread ? "Suporte (mensagem nova)" : "Suporte e feedback"}
           title="Suporte e feedback"
           className="fixed bottom-5 right-5 z-50 h-11 w-11 rounded-full shadow-lg"
         >
           <MessageSquare className="h-5 w-5" />
-          {unread && <span aria-hidden className="absolute right-0.5 top-0.5 size-3 rounded-full border-2 border-background bg-brand" />}
+          {unread && (
+            <span aria-hidden className="absolute right-0 top-0 size-3.5">
+              <span className="absolute inset-0 rounded-full bg-brand opacity-75 motion-safe:animate-ping" />
+              <span className="absolute inset-0 rounded-full border-2 border-background bg-brand" />
+            </span>
+          )}
         </Button>
       </SheetTrigger>
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-md">
@@ -300,5 +335,6 @@ export function DesktopSupport() {
         )}
       </SheetContent>
     </Sheet>
+    </>
   );
 }

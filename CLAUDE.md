@@ -149,6 +149,8 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
 - **Support and "Novidades":** the floating support button (`components/desktop/desktop-support.tsx`) and the
   announcements go through `/desktop/support*` and `/desktop/announcements` (`desktop.site_request`) to the Kortes
   site (`KORTES_SITE_URL`, default `https://kortes.com.br`) with the license, device id and `KORTES_APP_VERSION`.
+  A message not seen yet opens a card above the button ("Mensagem da equipe Kortes"); closing it keeps the mark on
+  the button. The panel's ready-made messages are in `site/src/lib/templates.ts`, by the customer's stage.
   The site is `site/` (Next.js on Vercel, Postgres): `/api/v1/*` for the app, `/painel` (password
   `ADMIN_PASSWORD`) to answer messages and publish announcements. See `site/README.md`.
 - **Accounts and plans:** the app signs in on the site, e-mail first (`/desktop/account/check` → `/api/v1/auth/check`

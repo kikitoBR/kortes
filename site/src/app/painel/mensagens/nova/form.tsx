@@ -1,10 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import type { Template } from "@/lib/templates";
 import { sendToGroup } from "../../actions";
+import { MessageField } from "../../message-field";
 import { SubmitButton } from "../../submit-button";
 
-type Group = { key: string; label: string; about: string; n: number };
+type Group = { key: string; label: string; about: string; n: number; templates: Template[] };
 
 export function GroupMessage({ groups, initial, batch, max }: { groups: Group[]; initial: string; batch: string; max: number }) {
   const [group, setGroup] = useState(initial);
@@ -29,10 +31,7 @@ export function GroupMessage({ groups, initial, batch, max }: { groups: Group[];
           </label>
         ))}
       </fieldset>
-      <label>
-        Mensagem
-        <textarea name="message" rows={6} maxLength={max} required placeholder="A primeira linha vira o título da conversa no app." />
-      </label>
+      <MessageField label="Mensagem" templates={chosen?.templates ?? []} rows={6} max={max} />
       <SubmitButton disabled={!chosen?.n} style={{ justifySelf: "start" }}>{chosen ? `Enviar para ${people}` : "Escolha um grupo"}</SubmitButton>
     </form>
   );

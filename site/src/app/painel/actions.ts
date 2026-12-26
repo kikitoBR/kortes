@@ -90,12 +90,13 @@ export async function sendToCustomer(form: FormData) {
   const id = text(form, "account");
   const batch = text(form, "batch");
   const body = text(form, "message");
+  const gift = Math.trunc(Math.max(0, Math.min(20, Number(text(form, "gift")) || 0)));
   if (!isId(id) || !isId(batch) || !body) return;
   const sql = await db();
-  const sent = await sendMessage(sql, { batch, label: "", accounts: [id], body });
+  const sent = await sendMessage(sql, { batch, label: "", accounts: [id], body, gift });
   revalidatePath("/painel");
   revalidatePath(`/painel/clientes/${id}`);
-  redirect(`/painel/clientes/${id}?aviso=${encodeURIComponent(sent ? "Mensagem enviada. Ela aparece no botão de suporte do app." : "Essa mensagem já tinha sido enviada.")}`);
+  redirect(`/painel/clientes/${id}?aviso=${encodeURIComponent(sent ? `Mensagem enviada${gift ? ` com ${gift} cortes grátis` : ""}. Ela aparece no botão de suporte do app.` : "Essa mensagem já tinha sido enviada.")}`);
 }
 
 /** The same message to a group, one conversation per person (Painel → Mensagens → Nova mensagem). */

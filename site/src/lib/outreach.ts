@@ -26,8 +26,8 @@ export async function groupMembers(sql: postgres.Sql): Promise<Record<GroupKey, 
   ) as Record<GroupKey, StageAccount[]>;
 }
 
-/** One new conversation per account, all or nothing. Returns how many were sent (0 = this batch already went out). */
-export async function sendMessage(sql: postgres.Sql, options: { batch: string; label: string; accounts: string[]; body: string }): Promise<number> {
+/** One new conversation per account, all or nothing; `gift` adds free cuts to their PC in the same step. Returns how many were sent (0 = this batch already went out). */
+export async function sendMessage(sql: postgres.Sql, options: { batch: string; label: string; accounts: string[]; body: string; gift?: number }): Promise<number> {
   const body = options.body.replace(/\r\n/g, "\n").trim().slice(0, MESSAGE_MAX);
   if (!body || !options.accounts.length) return 0;
   const sent = await sql`
@@ -36,7 +36,10 @@ export async function sendMessage(sql: postgres.Sql, options: { batch: string; l
       SELECT a.license_hash, a.id, a.email, a.device, a.app_version, 'team', ${subjectFrom(body)}, 'answered', ${options.batch}, ${options.label}
       FROM accounts a WHERE a.id = ANY(${options.accounts}::uuid[]) AND a.status <> 'blocked'
       ON CONFLICT (batch, account_id) WHERE batch IS NOT NULL DO NOTHING
-      RETURNING id)
+      RETURNING id, device),
+    gifts AS (
+      INSERT INTO free_devices (device, extra_clips) SELECT DISTINCT device, ${options.gift ?? 0}::int FROM threads WHERE device <> '' AND ${options.gift ?? 0}::int > 0
+      ON CONFLICT (device) DO UPDATE SET extra_clips = free_devices.extra_clips + EXCLUDED.extra_clips)
     INSERT INTO support_messages (thread_id, author, body) SELECT id, 'admin', ${body} FROM threads RETURNING id`;
   return sent.length;
 }

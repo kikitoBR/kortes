@@ -4,10 +4,13 @@ import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { accountById, FREE_CLIPS, FREE_CLIPS_PER_VIDEO, isPro, PLAN_LABELS, PLANS } from "@/lib/accounts";
 import { ConfirmButton } from "../../confirm-button";
+import { MessageField } from "../../message-field";
 import { SubmitButton } from "../../submit-button";
 import { LINK_COOKIE } from "../link-cookie";
 import { eventLabel } from "@/lib/payments";
+import type { StageKey } from "@/lib/flow";
 import { MESSAGE_MAX, STATUS_LABELS } from "@/lib/support";
+import { templatesFor } from "@/lib/templates";
 import { sendToCustomer } from "../../actions";
 import { dateValue, formatDate, painelDb, SetupNotice, Shell } from "../../shell";
 import { Icon } from "../../../brand";
@@ -56,6 +59,12 @@ export default async function ClientPage({ params, searchParams }: {
   const until = dateValue(account.plan_until);
   const hidden = <input type="hidden" name="account" value={account.id} />;
   const paid = isPro(account);
+  const stage: StageKey = !account.password_hash ? "first_login"
+    : !paid && account.plan !== "free" ? "expired"
+    : !paid && used >= limit ? "exhausted"
+    : !jobs.length && !clips.length ? "no_cut"
+    : paid ? "pro" : "free";
+  const batch = randomUUID();
   const planTone = account.status === "blocked" ? "blocked" : paid ? "pro" : account.plan !== "free" ? "expired" : "free";
   const planLabel = account.status === "blocked" ? "Bloqueada" : paid ? PLAN_LABELS[account.plan] : account.plan !== "free" ? `${PLAN_LABELS[account.plan]} vencido` : "Grátis";
   return (
@@ -114,11 +123,8 @@ export default async function ClientPage({ params, searchParams }: {
             <p className="muted small">A conta está bloqueada: desbloqueie para mandar mensagem.</p>
           ) : (
             <form action={sendToCustomer} className="stack">
-              {hidden}<input type="hidden" name="batch" value={randomUUID()} />
-              <label>
-                Mensagem para este cliente
-                <textarea name="message" rows={3} maxLength={MESSAGE_MAX} required placeholder="A primeira linha vira o título da conversa no app." />
-              </label>
+              {hidden}<input type="hidden" name="batch" value={batch} />
+              <MessageField key={batch} label="Mensagem para este cliente" templates={templatesFor([stage], { name: account.name, gifts: Boolean(account.device) })} rows={3} max={MESSAGE_MAX} />
               <div className="row">
                 <SubmitButton>Enviar mensagem</SubmitButton>
                 <span className="muted small">{account.password_hash ? "Aparece no botão de suporte do app, e o cliente pode responder." : "Ainda não entrou no app: só vai ver quando entrar."}</span>

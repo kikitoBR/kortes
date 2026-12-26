@@ -16,6 +16,8 @@ O site do Kortes (Next.js, na Vercel). Por enquanto:
     mensagem** fala com um grupo (quem não cortou, grátis acabou, Pro...) e a página de cada cliente com um só: cada
     pessoa recebe na própria conversa, no botão de suporte (`src/lib/outreach.ts`). **Enviadas** mostra quem recebeu no
     app e quem respondeu, e deixa apagar o envio de quem não respondeu.
+    As **mensagens prontas** ficam em `src/lib/templates.ts` e mudam conforme a situação do cliente; a que dá cortes de
+    presente credita os cortes no mesmo envio.
   - **Avisos:** as "Novidades" que aparecem no app de todos os clientes (link externo ou página do app).
   - **Clientes:** as contas. Mudar plano, liberar a troca de PC, dar ou zerar cortes grátis do PC, bloquear,
     gerar link de nova senha, anotações e criar conta à mão.

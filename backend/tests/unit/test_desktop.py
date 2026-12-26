@@ -38,9 +38,12 @@ def test_the_web_edition_is_unchanged(monkeypatch):
 
 def test_desktop_accepts_videos_up_to_ten_hours(monkeypatch):
     monkeypatch.delenv("MAX_VIDEO_DURATION", raising=False)
+    monkeypatch.delenv("PROCESSING_TASK_TIMEOUT_SECONDS", raising=False)
 
     assert make_config(monkeypatch).max_video_duration == 36000
     assert make_config(monkeypatch, edition="web").max_video_duration == 5400
+    # A long transcription is not called stuck before the worker's own limit (10 h).
+    assert make_config(monkeypatch).processing_task_timeout_seconds > 36000
 
 
 def test_the_device_id_is_stable_and_hashed(monkeypatch, tmp_path):

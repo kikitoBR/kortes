@@ -233,6 +233,7 @@ async def watch_live(
     """Record one live stream and clip its moments until it ends or is stopped."""
     from ..database import AsyncSessionLocal
     from ..desktop import settle_task_free_cuts
+    from ..failures import failure_report
     from ..live.session import LiveOptions, LiveSession
     from ..repositories.task_repository import TaskRepository
     from ..runtime_settings import load_runtime_settings_cache
@@ -256,6 +257,7 @@ async def watch_live(
     known = set(LiveOptions.__dataclass_fields__)
     live_options = LiveOptions(**{k: v for k, v in (options or {}).items() if k in known})
     hooks = ProductionLiveHooks(ctx, task_id, url, live_options, processing_mode)
+    failure = ""
     try:
         result = await LiveSession(task_id, live_options, hooks, title=title).run()
     except Exception as exc:
@@ -265,11 +267,14 @@ async def watch_live(
             # The session resumes from its saved state and reconnects.
             raise Retry(defer=10)
         result = {"status": "error", "clips": 0}
+        failure = failure_report(exc, "Live")
 
     clips, minutes = result.get("clips", 0), round(result.get("recorded_seconds", 0) / 60)
     # Free plan: the cuts it did not make go back (counted from the saved clips,
     # so a crash after some cuts never gives those back).
-    await settle_task_free_cuts(task_id)
+    if result["status"] == "not_live":
+        failure = "A live não estava no ar"
+    await settle_task_free_cuts(task_id, error=failure)
     if result["status"] == "cancelled":
         await hooks.show.finish()
         return result

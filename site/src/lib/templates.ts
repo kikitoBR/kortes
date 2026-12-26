@@ -32,6 +32,16 @@ Pode responder por aqui mesmo, com sinceridade. Isso ajuda bastante a melhorar o
 Se algo não ficou legal, me conta que tipo de vídeo você corta e eu te ajudo a acertar.`,
   },
   {
+    key: "corrigido", stages: ["free"], label: "Vídeo que falhou", about: "Mande depois que a correção sair. Confira o que falhou em Uso do app.",
+    body: `Oi{nome}! Desculpa pelo vídeo que não virou corte
+
+Vi que você tentou cortar um vídeo longo e ele falhou. Melhoramos essa parte: agora o Kortes usa bem menos memória e mostra quanto tempo falta.
+
+Para receber a correção, feche e abra o Kortes de novo e aceite a atualização. Os cortes grátis que não saíram continuam com você.
+
+Se falhar de novo, é só responder aqui que eu resolvo com você.`,
+  },
+  {
     key: "presente", stages: ["exhausted"], gift: 5, label: "Dar 5 cortes", about: "Um presente, sem compromisso.",
     body: `Oi{nome}! Liberei mais 5 cortes grátis para você
 

@@ -1808,7 +1808,7 @@ async def resume_task(
         raise HTTPException(status_code=500, detail=f"Erro ao retomar a tarefa: {str(e)}")
 
 
-async def _claim_again(db: AsyncSession, task_id: str, source_url: str, source_type: str, metadata: Dict[str, Any]) -> None:
+async def _claim_again(db: AsyncSession, task_id: str, source_url: str, source_type: str, metadata: Dict[str, Any], title: str = "") -> None:
     """Kortes Desktop free plan: a cancelled video gave its unused cuts back, so going on
     reserves again (the same video already counted passes). ``metadata`` is updated."""
     from ...desktop import SetupError, claim_free_clip
@@ -1817,7 +1817,7 @@ async def _claim_again(db: AsyncSession, task_id: str, source_url: str, source_t
     try:
         claim = await claim_free_clip(
             get_config().kortes_site_url, source_url, source_type,
-            metadata.get("live_title") or "", key=metadata["free_source"],
+            metadata.get("live_title") or title, key=metadata["free_source"],
         )
     except SetupError as exc:
         if exc.code == "same_source":
@@ -1868,7 +1868,7 @@ async def resume_task_by_id(db: AsyncSession, task_id: str) -> Dict[str, Any]:
 
         claimed = bool(get_config().desktop and metadata.get("free_source"))
         if claimed:
-            await _claim_again(db, task_id, source_url, source_type, metadata)
+            await _claim_again(db, task_id, source_url, source_type, metadata, task.get("source_title") or "")
 
         async with generation_allowance_guard(
             db, task["user_id"], enabled=get_config().monetization_enabled

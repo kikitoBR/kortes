@@ -34,6 +34,7 @@ from ..youtube_utils import cleanup_downloaded_files, extract_video_id
 from ..clip_cleanup import normalize_clip_cleanup_settings
 from ..ai import TRANSCRIPT_ANALYSIS_CACHE_VERSION, clip_min_seconds, review_clip
 from ..clip_review import apply_review, build_review_prompt
+from ..failures import user_message
 from ..media.voice_energy import energy_zscores, measure_voice_energy
 from ..clip_source_map import load_clip_caption_settings
 from ..media_storage import MediaStorage, media_work
@@ -880,7 +881,7 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
                 )
                 raise
             failed = await self.task_repo.update_task_status(
-                self.db, task_id, "error", progress=0, progress_message=str(e),
+                self.db, task_id, "error", progress=0, progress_message=user_message(e),
                 expected_statuses=["queued", "processing"],
             )
             if failed is False:
@@ -904,7 +905,7 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
             )
             if progress_callback:
                 try:
-                    await progress_callback(0, str(e), "error")
+                    await progress_callback(0, user_message(e), "error")
                 except Exception:
                     logger.exception("Could not publish task failure for %s", task_id)
             raise

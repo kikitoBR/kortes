@@ -83,7 +83,7 @@ async def _recover(db, client, task_id: str) -> str:
         )
         from ..desktop import settle_task_free_cuts
 
-        await settle_task_free_cuts(task_id)
+        await settle_task_free_cuts(task_id, error="O app foi fechado várias vezes antes de terminar")
         return "closed"
 
     metadata["recoveries"] = recoveries

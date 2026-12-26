@@ -14,7 +14,7 @@ const SECTIONS = [
   ] },
   { h: "Dados que guardamos", p: [
     "Conta: e-mail, nome (se você informar), senha protegida (não conseguimos ler a sua senha), plano e data de validade.",
-    "Uso: um código que identifica o seu computador, a versão do programa, a data do último uso e, para cada vídeo ou live cortado, o título, o link ou um código dele e quantos cortes saíram. Isso serve para contar os cortes do plano, dar suporte e evitar abuso.",
+    "Uso: um código que identifica o seu computador, a versão do programa, a data do último uso e, para cada vídeo ou live cortado, o título, o link ou um código dele e quantos cortes saíram. Quando um vídeo falha, também o motivo do erro, a etapa e a quantidade de memória do computador. Isso serve para contar os cortes do plano, corrigir problemas, dar suporte e evitar abuso.",
     "Suporte: as mensagens que você nos envia e o contato que você informar.",
     "Pagamento: a Kirvano processa a compra e nos informa seus dados de comprador e o plano. Não recebemos o número do seu cartão.",
     "Segurança: o endereço de internet (IP) é guardado por pouco tempo para limitar tentativas de login e abusos do site.",

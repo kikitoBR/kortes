@@ -351,12 +351,12 @@ async def claim_free_clip(
 
 
 async def settle_task_free_cuts(
-    task_id: str, clips: Optional[int] = None, *, metadata: Optional[dict] = None
+    task_id: str, clips: Optional[int] = None, *, metadata: Optional[dict] = None, error: str = ""
 ) -> None:
     """A video or live is done: tell the site how many cuts it really made. On the
     free plan the reserved ones it did not make go back to the balance (none made
     gives the video back too); on any plan the site logs the count (Painel →
-    Clientes). ``clips`` defaults to the task's saved clips. When the site cannot be
+    Clientes), with ``error``, why it failed (failures.failure_report). ``clips`` defaults to the task's saved clips. When the site cannot be
     reached it is kept and sent again later (send_pending_settlements)."""
     from .config import get_config
 
@@ -380,6 +380,8 @@ async def settle_task_free_cuts(
         payload: dict[str, Any] = {"source": key or "", "clips": int(clips)}
         if job:
             payload["job"] = job
+            if error:
+                payload["error"] = error
         if await _send_settlement(payload):
             logger.info("Task %s settled with the site: %d cuts", task_id, int(clips))
         else:

@@ -925,8 +925,8 @@ def cleanup_downloaded_files(video_id: str, source_path: Optional[Path] = None):
         provider_dir = True
 
     for file_path in temp_dir.glob(f"{video_id}.*"):
-        if file_path.name == f"{video_id}.transcript_cache.json":
-            continue
+        if file_path.name in (f"{video_id}.transcript_cache.json", f"{video_id}.whisper_parts.json"):
+            continue  # word timings, and a transcription to go on from
         try:
             if file_path.is_file():
                 file_path.unlink()

@@ -64,6 +64,7 @@ async def process_video_task(
 
     # Create progress tracker
     progress = ProgressTracker(ctx["redis"], task_id)
+    stage = {"now": ""}  # the step on screen, told to the panel if the video fails
 
     async with AsyncSessionLocal() as db:
         await load_runtime_settings_cache(db)
@@ -74,6 +75,8 @@ async def process_video_task(
             async def update_progress(
                 percent: int, message: str, status: str = "processing"
             ):
+                if status == "processing":
+                    stage["now"] = message
                 await progress.update(percent, message, status)
                 logger.info(f"Task {task_id}: {percent}% - {message}")
 
@@ -141,8 +144,9 @@ async def process_video_task(
             # Free plan: a cancelled or failed video keeps only the cuts it saved;
             # the rest of its reservation goes back (all of it when none came out).
             from ..desktop import settle_task_free_cuts
+            from ..failures import failure_report
 
-            await settle_task_free_cuts(task_id)
+            await settle_task_free_cuts(task_id, error=failure_report(e, stage["now"]))
             # Error will be caught by arq and task status will be updated
             raise
 

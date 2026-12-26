@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, List, Dict, Any, Optional, Callable, Awaitable
 import logging
 import json
 import subprocess
+import time
 import uuid
 
 from ..utils.async_helpers import run_in_thread
@@ -45,7 +46,12 @@ from ..clip_source_map import (
 )
 from ..ai import get_clip_duration_profile, get_most_relevant_parts_by_transcript
 from ..config import get_config
-from ..media.transcription import update_transcript_cache
+from ..media.transcription import (
+    time_left_label,
+    transcribes_on_this_pc,
+    update_transcript_cache,
+    whisper_is_busy,
+)
 from ..media.voice_energy import energy_zscores, measure_voice_energy
 from ..media_storage import MediaStorage
 from ..youtube_sections import download_youtube_audio
@@ -58,6 +64,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 UPLOAD_URL_PREFIX = "upload://"
+# From here on, transcribing on the PC takes long enough to tell how much is left.
+LONG_TRANSCRIPTION_SECONDS = 20 * 60
 
 
 class VideoService:
@@ -642,12 +650,33 @@ class VideoService:
                 and not (load_cached_transcript_data(video_path) or {}).get("words")
             )
             if not transcript or needs_word_timings:
+                # A long video on local Whisper takes a while: say so, and how long is left.
+                long_video = bool(file_duration and file_duration >= LONG_TRANSCRIPTION_SECONDS)
+                first: Dict[str, float] = {}
+
                 async def transcription_progress(share: float) -> None:
-                    if progress_callback:
+                    if not progress_callback:
+                        return
+                    message = f"Gerando a transcrição... {int(share * 100)}%"
+                    if long_video:
+                        now = time.monotonic()
+                        first.setdefault("share", share)
+                        first.setdefault("at", now)
+                        done = share - first["share"]
+                        message = f"Gerando a transcrição neste PC... {int(share * 100)}%"
+                        if done > 0 and share < 1:
+                            left = (1 - share) * (now - first["at"]) / done
+                            message += f", {time_left_label(left)}"
+                    await progress_callback(30 + int(share * 15), message, "processing")
+
+                if progress_callback and transcribes_on_this_pc(runtime_config):
+                    if whisper_is_busy():
                         await progress_callback(
-                            30 + int(share * 15),
-                            f"Gerando a transcrição... {int(share * 100)}%",
-                            "processing",
+                            30, "Esperando a transcrição do outro vídeo terminar...", "processing"
+                        )
+                    elif long_video:
+                        await progress_callback(
+                            30, "Gerando a transcrição neste PC... calculando o tempo", "processing"
                         )
 
                 transcript = await VideoService.generate_transcript(

@@ -460,6 +460,7 @@ class MediaStorage:
             for suffix in SIDECARS:
                 path.with_suffix(suffix).unlink(missing_ok=True)
             path.with_name(f"{path.stem}.transcription.mp3").unlink(missing_ok=True)
+            path.with_name(f"{path.stem}.whisper_parts.json").unlink(missing_ok=True)
 
     def editor_reference(self, directory: Path, filename: str = "") -> str:
         return self.reference(self.key("editor", directory.name, filename).rstrip("/"))

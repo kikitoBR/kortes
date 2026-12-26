@@ -213,6 +213,13 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   and `drop_whisper_hallucinations` removes subtitle credits, unsure silence and looping lines.
 - Local Whisper reports its progress ("Gerando a transcrição... 42%"): a tqdm bar of ours inside `whisper.transcribe`
   hands the share done to the transcribing thread's callback (`media/transcription._install_whisper_progress_bar`).
+- Whisper holds the whole audio in memory (~4 GB for 2 h), so audio over 15 min is transcribed in 10-min parts
+  (`_transcribe_in_parts`; a line touching the end of a part starts the next one). What is done stays in
+  `<stem>.whisper_parts.json`, so a closed app or "Retomar" goes on from there. Videos of 20 min+ show
+  "neste PC... 12%, faltam cerca de 25 min" and the task page suggests an AssemblyAI key.
+- A failed video tells the site why (`failures.failure_report`: step, error without keys/folders/e-mails, PC memory;
+  `error` in `/clips/settle` → `cut_jobs.error`), shown in Painel → Clientes. Free cuts held by a video that gave no
+  answer yet (`accounts.heldClips`) do not put a customer in "Grátis acabou".
 - Loading states use the animated Kortes scissors (`components/kortes-loader.tsx`, CSS `.kortes-loader` in
   `globals.css`; the Electron splash has its own copy in `desktop/src/main.js`). "Novidades" stays in the sidebar
   even with no announcements.

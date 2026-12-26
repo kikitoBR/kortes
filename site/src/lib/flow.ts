@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import type postgres from "postgres";
-import { FREE_CLIPS, isPro, type Plan } from "./accounts";
+import { FREE_CLIPS, heldClips, isPro, type Plan } from "./accounts";
 import { UNPAID_EVENTS } from "./payments";
 import { underLimit } from "./rate-limit";
 
@@ -82,12 +82,13 @@ export type StageKey = "first_login" | "no_cut" | "free" | "exhausted" | "pro" |
 
 /** Every account that is not blocked, by where it is on the way to Pro. */
 export async function accountsByStage(sql: postgres.Sql) {
-  const accounts = await sql<{ id: string; email: string; name: string; plan: Plan; plan_until: Date | null; has_password: boolean; seen: Date | null; jobs: boolean; cutting: boolean; used: number; extra: number }[]>`
+  const accounts = await sql<{ id: string; email: string; name: string; plan: Plan; plan_until: Date | null; has_password: boolean; seen: Date | null; jobs: boolean; cutting: boolean; used: number; held: number; extra: number }[]>`
     SELECT a.id, a.email, a.name, a.plan, a.plan_until, (a.password_hash IS NOT NULL) AS has_password,
       COALESCE(a.last_seen_at, a.last_login_at, a.created_at) AS seen,
       EXISTS (SELECT 1 FROM cut_jobs j WHERE j.account_id = a.id) OR EXISTS (SELECT 1 FROM free_clips c WHERE c.account_id = a.id) AS jobs,
       EXISTS (SELECT 1 FROM cut_jobs j WHERE j.account_id = a.id AND j.clips IS NULL AND j.created_at > now() - interval '12 hours') AS cutting,
       COALESCE((SELECT sum(c.clips) FROM free_clips c WHERE c.device = a.device AND a.device <> ''), 0)::int AS used,
+      ${heldClips(sql, sql`a.device`)} AS held,
       COALESCE((SELECT d.extra_clips FROM free_devices d WHERE d.device = a.device), 0)::int AS extra
     FROM accounts a WHERE a.status <> 'blocked' ORDER BY cutting DESC, seen DESC NULLS LAST`;
   const stages: Record<StageKey, StageAccount[]> = { first_login: [], no_cut: [], free: [], exhausted: [], pro: [], expired: [] };
@@ -97,7 +98,7 @@ export async function accountsByStage(sql: postgres.Sql) {
       ? a.has_password ? (a.jobs ? "pro" : "no_cut") : "first_login"
       : a.plan !== "free" ? "expired"
       : !a.has_password ? "first_login"
-      : a.used >= FREE_CLIPS + a.extra ? "exhausted"
+      : a.used - a.held >= FREE_CLIPS + a.extra ? "exhausted"
       : a.jobs ? "free" : "no_cut";
     stages[key].push({ id: a.id, email: a.email, name: a.name, seen: a.seen, cutting: a.cutting });
   }

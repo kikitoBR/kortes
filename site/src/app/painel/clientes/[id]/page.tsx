@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
-import { accountById, FREE_CLIPS, FREE_CLIPS_PER_VIDEO, isPro, PLAN_LABELS, PLANS } from "@/lib/accounts";
+import { accountById, FREE_CLIPS, FREE_CLIPS_PER_VIDEO, heldClips, isPro, PLAN_LABELS, PLANS } from "@/lib/accounts";
 import { ConfirmButton } from "../../confirm-button";
 import { MessageField } from "../../message-field";
 import { SubmitButton } from "../../submit-button";
@@ -41,7 +41,7 @@ export default async function ClientPage({ params, searchParams }: {
     ? await sql<{ id: string; email: string }[]>`SELECT DISTINCT a.id, a.email FROM free_clips f JOIN accounts a ON a.id = f.account_id WHERE f.device = ${account.device} AND a.id <> ${account.id}`
     : [];
   const jobs = await sql<CutJob[]>`
-    SELECT id, kind, title, source_key, free, clips, app_version, created_at, finished_at
+    SELECT id, kind, title, source_key, free, clips, error, app_version, created_at, finished_at
     FROM cut_jobs WHERE account_id = ${account.id} ORDER BY created_at DESC LIMIT 30`;
   const [usage] = await sql<{ cuts: number; videos: number; lives: number; last: Date | null; week: number }[]>`
     SELECT COALESCE(sum(clips), 0)::int AS cuts,
@@ -56,12 +56,13 @@ export default async function ClientPage({ params, searchParams }: {
     SELECT id, subject, status, updated_at FROM support_threads WHERE account_id = ${account.id} ORDER BY updated_at DESC LIMIT 10`;
   const limit = FREE_CLIPS + (extra?.extra_clips ?? 0);
   const used = clips.reduce((sum, c) => sum + c.clips, 0);
+  const [{ held }] = account.device ? await sql<{ held: number }[]>`SELECT ${heldClips(sql, sql`${account.device}`)} AS held` : [{ held: 0 }];
   const until = dateValue(account.plan_until);
   const hidden = <input type="hidden" name="account" value={account.id} />;
   const paid = isPro(account);
   const stage: StageKey = !account.password_hash ? "first_login"
     : !paid && account.plan !== "free" ? "expired"
-    : !paid && used >= limit ? "exhausted"
+    : !paid && used - held >= limit ? "exhausted"
     : !jobs.length && !clips.length ? "no_cut"
     : paid ? "pro" : "free";
   const batch = randomUUID();
@@ -164,6 +165,7 @@ export default async function ClientPage({ params, searchParams }: {
                     <span className={`badge ${job.kind === "live" ? "open" : "closed"}`} style={{ marginRight: 8 }}>{job.kind === "live" ? "Live" : "Vídeo"}</span>
                     <SourceLink job={job} />
                     {job.free ? <span className="muted small"> · grátis</span> : null}
+                    {job.error ? <span className="job-error">{job.error}</span> : null}
                   </span>
                   <span className="muted" style={{ whiteSpace: "nowrap" }}>{jobResult(job)} · {formatDate(job.created_at)}</span>
                 </li>
@@ -175,7 +177,7 @@ export default async function ClientPage({ params, searchParams }: {
         <div className="card stack">
           <div className="row spread">
             <h2 className="card-title"><Icon name="scissors" /> Cortes grátis deste PC</h2>
-            <span className="muted small"><b style={{ color: "var(--fg)" }}>{used}</b> de {limit} usados · até {FREE_CLIPS_PER_VIDEO} por vídeo ou live</span>
+            <span className="muted small"><b style={{ color: "var(--fg)" }}>{used}</b> de {limit} usados{held ? ` (${held} ${held === 1 ? "reservado" : "reservados"}, sem corte ainda)` : ""} · até {FREE_CLIPS_PER_VIDEO} por vídeo ou live</span>
           </div>
           <div className="meter"><i style={{ width: `${limit ? Math.min(100, (used / limit) * 100) : 0}%` }} /></div>
           {others.length ? <p className="alert error small">Este PC também usou cortes grátis com: {others.map((o) => o.email).join(", ")}</p> : null}
@@ -241,6 +243,7 @@ type CutJob = {
   source_key: string;
   free: boolean;
   clips: number | null;
+  error: string;
   app_version: string;
   created_at: Date;
   finished_at: Date | null;
@@ -251,7 +254,7 @@ function jobResult(job: CutJob) {
     // Still running, or the app closed before it finished (no count came back).
     return Date.now() - new Date(job.created_at).getTime() < 12 * 3600e3 ? "em andamento" : "sem retorno";
   }
-  if (job.clips === 0) return "nenhum corte";
+  if (job.clips === 0) return job.error.startsWith("Cancelado") ? "cancelado" : job.error ? "falhou" : "nenhum corte";
   return `${job.clips} ${job.clips === 1 ? "corte" : "cortes"}`;
 }
 

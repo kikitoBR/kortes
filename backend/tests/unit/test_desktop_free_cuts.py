@@ -140,3 +140,10 @@ async def test_the_mark_goes_away_once_the_account_is_pro(desktop_config, monkey
         settings = await service._load_task_source_settings("task-1")
         assert (settings["watermark"], settings["watermark_removable"]) == (not pro, pro)
         assert settings["free_clips"] == (None if pro else 5)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_video_tells_the_panel_why(desktop_config, monkeypatch):
+    calls = _fake_task(monkeypatch, {"free_source": "yt:abc", "cut_job": "job-9"}, [])
+    await desktop.settle_task_free_cuts("task-9", error="Baixando o vídeo · HTTP 403")
+    assert calls[0][1] == {"source": "yt:abc", "clips": 0, "job": "job-9", "error": "Baixando o vídeo · HTTP 403"}

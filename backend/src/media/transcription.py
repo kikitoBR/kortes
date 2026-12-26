@@ -13,6 +13,7 @@ from ..config import get_config
 import httpx
 import json
 import re
+import subprocess
 import time
 from .common import (
     ANALYSIS_LONG_UTTERANCE_MAX_DURATION_MS,
@@ -29,6 +30,7 @@ from .common import (
     logger,
 )
 from .ffmpeg import (
+    ffprobe_duration,
     run_ffmpeg_command,
     select_audio_stream_index,
 )
@@ -273,25 +275,185 @@ def transcribe_with_whisper(
     )
     if on_progress:
         _install_whisper_progress_bar()
-    _whisper_progress.callback = on_progress
+    duration = _audio_seconds(audio_path)
+    with _whisper_lock:
+        if duration > WHISPER_WHOLE_SECONDS:
+            result = _transcribe_in_parts(
+                model, audio_path, duration, whisper_language, on_progress,
+                video_path.with_name(f"{video_path.stem}.whisper_parts.json"), model_name,
+            )
+        else:
+            result = _whisper_transcribe(model, str(audio_path), whisper_language, on_progress)
+    return drop_whisper_hallucinations(result)
+
+
+# Whisper holds the whole recording in memory (about 4 GB for a 2 h video), more than many
+# customers' PCs have free. Longer audio goes through in parts, each about as light as a short video.
+WHISPER_WHOLE_SECONDS = 15 * 60
+WHISPER_PART_SECONDS = 10 * 60
+# A line ending this close to the end of a part may have been cut in half.
+WHISPER_PART_EDGE_SECONDS = 5.0
+WHISPER_SAMPLE_RATE = 16000
+
+
+def transcribes_on_this_pc(runtime_config: Any) -> bool:
+    """Whether the next transcription starts on local Whisper (a failing AssemblyAI key can still end there)."""
+    if runtime_config.transcription_provider == "whisper":
+        return True
+    return (
+        runtime_config.transcription_provider == "assemblyai"
+        and getattr(runtime_config, "transcription_fallback", None) == "whisper"
+        and not runtime_config.assembly_ai_api_key
+    )
+
+
+def whisper_is_busy() -> bool:
+    """Another video is being transcribed on this PC: they take turns."""
+    return _whisper_lock.locked()
+
+
+def time_left_label(seconds: float) -> str:
+    """"faltam cerca de 25 min", rounded to what an estimate can promise."""
+    minutes = seconds / 60
+    if minutes < 1.5:
+        return "falta cerca de 1 min"
+    step = 1 if minutes < 10 else 5
+    minutes = int(round(minutes / step) * step)
+    if minutes < 60:
+        return f"faltam cerca de {minutes} min"
+    hours, rest = divmod(minutes, 60)
+    verb = "falta" if hours == 1 else "faltam"
+    return f"{verb} cerca de {hours} h" + (f" {rest} min" if rest else "")
+
+
+def _audio_seconds(audio_path: Path) -> float:
+    try:
+        return ffprobe_duration(audio_path)
+    except Exception:
+        logger.warning("Unknown audio length for %s; transcribing it whole", audio_path)
+        return 0.0
+
+
+def _whisper_transcribe(
+    model: Any, audio: Any, language: Optional[str], on_progress: Optional[Callable[[float], None]]
+) -> Dict[str, Any]:
     options: Dict[str, Any] = {
         "word_timestamps": True,
-        "language": whisper_language,
+        "language": language,
         # Each window on its own: carrying the previous text over is what makes
         # Whisper loop a phrase or keep a wrong language for minutes.
         "condition_on_previous_text": False,
         # Skip what it "hears" in long silences (credits, "obrigado por assistir").
         "hallucination_silence_threshold": 2.0,
     }
-    if whisper_language == "pt":
+    if language == "pt":
         # A punctuated Brazilian sentence: captions break on its full stops.
         options["initial_prompt"] = "Transcrição em português do Brasil, com pontuação: vírgulas, pontos e interrogações."
+    _whisper_progress.callback = on_progress
     try:
-        with _whisper_lock:
-            result = model.transcribe(str(audio_path), **options)
+        return model.transcribe(audio, **options)
     finally:
         _whisper_progress.callback = None
-    return drop_whisper_hallucinations(result)
+
+
+def _load_audio_part(audio_path: Path, start: float, seconds: float) -> Any:
+    """Mono 16 kHz samples of one stretch of the audio, as Whisper takes them."""
+    import numpy as np
+
+    process = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-nostdin", "-ss", f"{start:.3f}", "-t", f"{seconds:.3f}",
+            "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", str(WHISPER_SAMPLE_RATE), "-",
+        ],
+        capture_output=True,
+        timeout=600,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if process.returncode != 0:
+        raise RuntimeError(f"ffmpeg could not read the audio: {process.stderr.decode(errors='replace')[-300:]}")
+    return np.frombuffer(process.stdout, np.int16).astype(np.float32) / 32768.0
+
+
+def _shift_segment(segment: Dict[str, Any], offset: float) -> Dict[str, Any]:
+    """The segment on the whole recording's clock, with only what the transcript keeps."""
+    return {
+        "start": round(float(segment["start"]) + offset, 3),
+        "end": round(float(segment["end"]) + offset, 3),
+        "text": str(segment.get("text") or ""),
+        "no_speech_prob": float(segment.get("no_speech_prob") or 0.0),
+        "avg_logprob": float(segment.get("avg_logprob") or 0.0),
+        "words": [
+            {
+                "word": str(word.get("word") or ""),
+                "start": round(float(word["start"]) + offset, 3),
+                "end": round(float(word["end"]) + offset, 3),
+                "probability": float(word.get("probability") or 0.0),
+            }
+            for word in segment.get("words") or []
+        ],
+    }
+
+
+def _transcribe_in_parts(
+    model: Any,
+    audio_path: Path,
+    duration: float,
+    language: Optional[str],
+    on_progress: Optional[Callable[[float], None]],
+    saved_path: Path,
+    model_name: str,
+) -> Dict[str, Any]:
+    """Transcribe a long recording ``WHISPER_PART_SECONDS`` at a time.
+
+    A line that touches the end of a part is left out and the next part starts at
+    it, so no word is cut in half. What is done stays in ``saved_path``: closing
+    the app, or "Retomar" after a failure, goes on from there.
+    """
+    position, segments = 0.0, []
+    try:
+        saved = json.loads(saved_path.read_text(encoding="utf-8")) if saved_path.exists() else {}
+        if saved.get("model") == model_name and abs(float(saved.get("duration") or 0) - duration) < 1:
+            position, segments = float(saved["position"]), list(saved["segments"])
+            language = language or saved.get("language")
+            logger.info("Going on with a transcription from %.0f of %.0f s", position, duration)
+    except Exception:
+        logger.warning("Ignoring an unreadable partial transcription %s", saved_path)
+        position, segments = 0.0, []
+
+    while duration - position > 0.5:
+        length = min(float(WHISPER_PART_SECONDS), duration - position)
+        last = position + length >= duration - 0.5
+        audio = _load_audio_part(audio_path, position, length)
+        if not len(audio):
+            break  # the file is shorter than its header says
+
+        def part_progress(share: float, begin: float = position, size: float = length) -> None:
+            on_progress(min(1.0, (begin + share * size) / duration))
+
+        result = _whisper_transcribe(model, audio, language, part_progress if on_progress else None)
+        language = language or result.get("language")
+        found = [_shift_segment(s, position) for s in result.get("segments") or []]
+        end = position + length
+        if not last and found and found[-1]["end"] > end - WHISPER_PART_EDGE_SECONDS:
+            # Only when that still moves on by most of a part.
+            if found[-1]["start"] > position + length / 2:
+                end = found.pop()["start"]
+        segments.extend(found)
+        position = end
+        if not last:
+            temporary = saved_path.with_name(f".{saved_path.name}.tmp")
+            temporary.write_text(
+                json.dumps({
+                    "model": model_name, "duration": duration, "language": language,
+                    "position": position, "segments": segments,
+                }),
+                encoding="utf-8",
+            )
+            temporary.replace(saved_path)
+        else:
+            break
+    text = " ".join(s["text"].strip() for s in segments)
+    return {"segments": segments, "text": text, "language": language}
 
 
 # Lines Whisper writes on silence or music, learned from subtitled videos.
@@ -578,6 +740,7 @@ def _get_transcript_with_whisper(video_path: Path, runtime_config, on_progress=N
 
     formatted_lines = format_transcript_for_analysis(whisper_result)
     cache_transcript_data(video_path, whisper_result)
+    video_path.with_name(f"{video_path.stem}.whisper_parts.json").unlink(missing_ok=True)
 
     result = "\n".join(formatted_lines)
     logger.info(

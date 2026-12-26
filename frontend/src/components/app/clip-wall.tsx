@@ -12,6 +12,7 @@ import { TranscriptPreview } from "@/components/transcript-preview";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { getClipUrl } from "@/lib/clip-actions";
+import { isDesktop } from "@/lib/edition";
 import { formatClipDuration } from "@/lib/generations";
 import { cn } from "@/lib/utils";
 
@@ -299,6 +300,12 @@ export function ProcessingPanel({ status, progress, message, readyCount, live = 
           })}
         </ol>
       </div>
+      {isDesktop && /neste PC/.test(message) && (
+        <p className="border-t bg-muted/40 px-5 py-3 text-sm text-muted-foreground sm:px-6">
+          Vídeo longo leva mais tempo para transcrever no computador. Pode deixar o Kortes aberto e usar o PC: se ele for fechado, continua de onde parou. Para ir mais rápido nos próximos, use uma chave da AssemblyAI em{" "}
+          <Link href="/settings" className="font-medium text-foreground underline underline-offset-4">Configurações</Link>.
+        </p>
+      )}
       {progress > 0 && <p className="sr-only">{progress}% concluído</p>}
     </section>
   );

@@ -157,6 +157,8 @@ CREATE TABLE IF NOT EXISTS cut_jobs (
   finished_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS cut_jobs_account ON cut_jobs (account_id, created_at DESC);
+-- Why it gave no cut (or stopped half-way), told by the app from 1.0.19 on.
+ALTER TABLE cut_jobs ADD COLUMN IF NOT EXISTS error text NOT NULL DEFAULT '';
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS app_version text NOT NULL DEFAULT '';
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS last_seen_at timestamptz;
 -- What the license server was last told (NULL = never confirmed): when it differs from

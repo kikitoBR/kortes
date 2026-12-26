@@ -205,6 +205,10 @@ class Config:
             os.getenv("TRANSCRIPTION_FALLBACK") or ("whisper" if self.desktop else "")
         ).strip().lower()
         if self.desktop:
+            # As long as a worker job may take (10 h): a video waiting for another one's
+            # transcription must not be called stuck after 4 h.
+            if not os.getenv("PROCESSING_TASK_TIMEOUT_SECONDS"):
+                self.processing_task_timeout_seconds = 36600
             # The license is the AI key: model "kortes" on the license server.
             self.llm = self._get_runtime_setting("LLM") or "openai:kortes"
             self.openai_base_url = self.openai_base_url or self.license_server_url

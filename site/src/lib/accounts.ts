@@ -195,12 +195,22 @@ export async function settleClips(sql: postgres.Sql, device: string, sourceKey: 
     WHERE device = ${device} AND source_key = ${key} AND created_at > now() - interval '7 days'`;
 }
 
-/** A logged video or live is done with `made` cuts (only the account's own jobs). */
-export async function finishCutJob(sql: postgres.Sql, account: Account, job: unknown, made: number) {
+/**
+ * The free cuts of a PC still held for videos that gave no answer yet: spent for the limit
+ * (freeUsage), but the customer has not got them, so the free plan is not "over" for them.
+ */
+export function heldClips(sql: postgres.Sql, device: postgres.Fragment) {
+  return sql`COALESCE((SELECT sum(c.clips) FROM free_clips c WHERE c.device = ${device} AND c.device <> ''
+    AND (SELECT j.clips IS NULL FROM cut_jobs j WHERE j.device = c.device AND j.source_key = c.source_key
+      ORDER BY j.created_at DESC LIMIT 1)), 0)::int`;
+}
+
+/** A logged video or live is done with `made` cuts (only the account's own jobs); `error` says why it failed. */
+export async function finishCutJob(sql: postgres.Sql, account: Account, job: unknown, made: number, error: unknown = "") {
   const id = String(job ?? "");
   if (!/^[0-9a-f-]{36}$/i.test(id)) return;
   const count = Math.max(0, Math.floor(Number(made) || 0));
-  await sql`UPDATE cut_jobs SET clips = ${count}, finished_at = now() WHERE id = ${id} AND account_id = ${account.id}`;
+  await sql`UPDATE cut_jobs SET clips = ${count}, error = ${String(error ?? "").trim().slice(0, 500)}, finished_at = now() WHERE id = ${id} AND account_id = ${account.id}`;
 }
 
 // ---------------------------------------------------------------- sign-in

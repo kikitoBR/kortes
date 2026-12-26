@@ -123,7 +123,7 @@ def orphan_candidates(storage: MediaStorage):
         for path in entries(root):
             if modified(path) >= cutoff:
                 continue
-            if path.is_file() and re.fullmatch(r"[A-Za-z0-9_-]{11}\.(?:mp4|webm|mkv|m4a|transcription\.mp3|assemblyai\.mp3|part)", path.name):
+            if path.is_file() and re.fullmatch(r"[A-Za-z0-9_-]{11}\.(?:mp4|webm|mkv|m4a|transcription\.mp3|whisper_parts\.json|assemblyai\.mp3|part)", path.name):
                 yield str(path), False
             # Reclaim legacy temporary files after upgrades; these are not provider options.
             elif path.is_dir() and path.name.startswith(("apify-", "oxy-", "videoscale-", "ytdl-")):

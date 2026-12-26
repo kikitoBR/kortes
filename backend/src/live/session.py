@@ -3,9 +3,11 @@
   record   ffmpeg copies the stream into pieces of LIVE_PIECE_SECONDS
   listen   each finished piece gives up its audio: voice energy per second and
            a transcription (up to 3 at a time), all on one live clock
-  look     every LIVE_ANALYSIS_INTERVAL_SECONDS of new speech, or 45 s after a
-           strong voice peak, the AI reads the last 5 minutes and names the
-           moments that already ended
+  chat     the live's public chat is followed on the same clock; many people
+           laughing or writing the same thing at once is a "spike"
+  look     every LIVE_ANALYSIS_INTERVAL_SECONDS of new speech, or right after a
+           strong voice peak or a chat spike, the AI reads the last 5 minutes
+           and names the moments that already ended
   cut      each accepted moment keeps its minutes as an archive file and is
            rendered through the normal pipeline (captions, hook, layout,
            loudness, review), then saved to the task as it is ready
@@ -40,12 +42,18 @@ from .capture import (
     probe_piece,
     recorder_command,
 )
+from .chat import ChatReader
+from .chat_pulse import KEEP_SECONDS, ChatPulse, ChatSpike
 
 logger = logging.getLogger(__name__)
 
 CONTEXT_SECONDS = 300  # transcript the AI reads per look
 LOOKBACK_SECONDS = 90  # a moment may have started before the previous look
 PEAK_REACTION_SECONDS = 45  # after a strong peak, look once the reaction is in
+# The chat explodes after the moment, so little more is needed before looking.
+CHAT_REACTION_SECONDS = 15
+CHAT_AFTER_CLIP_SECONDS = 25  # a spike this soon after a clip is about it
+CHAT_NEWS_SECONDS = 180  # how long the page keeps announcing a spike
 MIN_LOOK_GAP_SECONDS = 40
 FINISHED_MARGIN_SECONDS = 8
 # How much earlier a moment shorter than the chosen length may start to reach it.
@@ -54,6 +62,8 @@ ARCHIVE_BEFORE_SECONDS = 20  # room for the review and "começa antes"
 ARCHIVE_AFTER_SECONDS = 10
 PTS_WRAP_SECONDS = 2**33 / 90000  # MPEG-TS timestamps roll over after ~26.5 h
 OVERLAP_TOLERANCE_SECONDS = 3
+# The stream's own clock may not leap further than this from the time that went by.
+CLOCK_JUMP_SECONDS = 60
 RECONNECT_ATTEMPTS = 5
 PROGRESS_EVERY_SECONDS = 10
 TRANSCRIBE_CONCURRENCY = 3
@@ -124,6 +134,20 @@ def unwrap_piece_times(
     return start, audio_start, wrap
 
 
+def clock_jump(start: float, last_end: float, elapsed: float) -> float:
+    """How far a piece's start leapt away from where the live really is (0: it did not).
+
+    `elapsed` is the time that went by between the previous piece's end and this
+    one's start. A stream that restarts its timestamps would otherwise move the
+    live hours ahead (its duration limit ends the recording) or back (nothing is
+    ever new again).
+    """
+    expected = last_end + max(0.0, elapsed)
+    if last_end - CLOCK_JUMP_SECONDS <= start <= expected + CLOCK_JUMP_SECONDS:
+        return 0.0
+    return start - (expected if elapsed > CLOCK_JUMP_SECONDS else last_end)
+
+
 def filter_moments(
     moments: List[Any],
     taken: List[Dict[str, float]],
@@ -167,6 +191,7 @@ def build_live_prompt(
     already: List[str],
     min_seconds: float = 15,
     max_seconds: float = 135,
+    chat: Optional[List[ChatSpike]] = None,
 ) -> str:
     lines = [
         f"LIVE: {title}. Times count from the start of the recording; recorded and heard up to {label(now)}.",
@@ -180,6 +205,14 @@ def build_live_prompt(
         "TRANSCRIPT (🔊 = volume peak):",
         transcript or "(nothing said)",
         "",
+    ]
+    if chat:
+        lines += [
+            "CHAT REACTIONS (viewers' chat explosions; what caused each one is usually 5-25 s BEFORE it starts):",
+            *(f"- {spike.describe()}" for spike in chat),
+            "",
+        ]
+    lines += [
         f"Only moments that have ALREADY ENDED (end_time before {label(now - FINISHED_MARGIN_SECONDS)}) "
         f"and end after {label(newer_than)}. An empty list is a fine answer.",
     ]
@@ -239,6 +272,7 @@ class LiveSession:
         self.run_origin: Optional[float] = None
         self.run_last_start: Optional[float] = None
         self.run_wrap = 0.0
+        self.last_piece: Optional[Tuple[float, float]] = None  # (end on the live clock, when it was written)
         self.ending = False
         self.cancelled = False
         # The user pressed "Parar": no new moments; "stop_now" also drops the queue.
@@ -254,6 +288,10 @@ class LiveSession:
         self.webcam_checked = bool(options.webcam_region) or options.output_format not in WEBCAM_OUTPUT_FORMATS
         self.last_progress = 0.0
         self.last_seen = ""
+        self.chat: Optional[ChatReader] = None
+        self.chat_pulse = ChatPulse()
+        # Live clock minus this computer's clock, from this run's finished pieces.
+        self.chat_offset: Optional[float] = None
         self.semaphore = asyncio.Semaphore(TRANSCRIBE_CONCURRENCY)
 
     # ----- state ---------------------------------------------------------------
@@ -295,14 +333,37 @@ class LiveSession:
         self.run_origin = None
         self.run_last_start = None
         self.run_wrap = 0.0
+        self.last_piece = None
+        self.chat_offset = None  # tied again by the new run's first piece
         self.recorder = PieceRecorder(
             recorder_command(stream.inputs, self.pieces_dir, prefix, self.piece_seconds, realtime=self.realtime),
             self.pieces_dir,
             prefix,
         )
         await self.recorder.start()
+        await self.follow_chat(stream)
         logger.info("Live %s: recording run %s from %.0fs", self.task_id, prefix, self.run_offset)
         return True
+
+    async def follow_chat(self, stream: LiveStream) -> None:
+        """Read the chat of this broadcast (a reconnect may bring a new video id)."""
+        open_chat = getattr(self.hooks, "open_chat", None)
+        reader = open_chat(stream) if open_chat else None
+        if self.chat and reader and (self.chat.platform, self.chat.target) == (reader.platform, reader.target):
+            return
+        if self.chat:
+            await self.chat.close()
+        self.chat = reader
+        if reader:
+            reader.start()
+
+    def take_chat(self) -> None:
+        """Put the messages that arrived on the live clock."""
+        if not self.chat or self.chat_offset is None:
+            return
+        for message in self.chat.drain():
+            self.chat_pulse.add(message.at + self.chat_offset, message.author, message.text)
+        self.chat_pulse.forget(float(self.state["clock"]) - KEEP_SECONDS)
 
     async def stop_recording(self) -> None:
         if self.recorder:
@@ -326,7 +387,20 @@ class LiveSession:
         if self.run_origin is None:
             self.run_origin = info["start"]
         start = self.run_offset + info["start"] - self.run_origin
+        written = path.stat().st_mtime
+        if self.realtime and self.last_piece:
+            last_end, last_written = self.last_piece
+            jump = clock_jump(start, last_end, written - last_written - info["duration"])
+            if jump:
+                logger.warning("Live %s: the stream's clock jumped %.0fs; keeping the live's own", self.task_id, jump)
+                self.run_origin += jump
+                start -= jump
+        self.last_piece = (start + info["duration"], written)
         end = start + info["duration"]
+        # A piece is finished as its last second arrives, which ties the two clocks.
+        # The download may fall behind for a while; the viewers do not, so the piece
+        # that came closest to the live is the one that counts.
+        self.chat_offset = max(end - written, self.chat_offset if self.chat_offset is not None else -math.inf)
         audio = self.audio_dir / f"{path.stem}.m4a"
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         has_audio = info["has_audio"] and await run_in_thread(extract_piece_audio, path, audio)
@@ -408,10 +482,29 @@ class LiveSession:
             return True
         if self.transcribed_until - self.last_look_at < MIN_LOOK_GAP_SECONDS:
             return False
+        if self.unread_spike():
+            return True
         z = self.zscores()
         first = int(float(self.state["looked_until"]))
         last = int(self.transcribed_until - PEAK_REACTION_SECONDS)
         return any(z[s] >= STRONG_PEAK_Z for s in range(max(0, first), min(len(z), last)))
+
+    def unread_spike(self) -> Optional[ChatSpike]:
+        """A chat explosion that happened too late for the previous look to see it whole."""
+        return next((
+            s for s in self.chat_pulse.spikes()
+            if self.last_look_at - CHAT_REACTION_SECONDS < s.peak <= self.transcribed_until - CHAT_REACTION_SECONDS
+        ), None)
+
+    def chat_news(self) -> str:
+        """The latest chat explosion, for the page."""
+        clock = float(self.state["clock"])
+        spike = next((s for s in reversed(self.chat_pulse.spikes()) if s.peak >= clock - CHAT_NEWS_SECONDS), None)
+        if not spike:
+            return ""
+        what = f"🔥 chat explodiu aos {label(spike.start)} ({spike.summary})"
+        analysing = spike.peak > self.last_look_at - CHAT_REACTION_SECONDS or (self.look_task and not self.look_task.done())
+        return f"{what}, analisando" if analysing else what
 
     def start_look(self) -> None:
         self.last_look_at = self.transcribed_until
@@ -423,6 +516,7 @@ class LiveSession:
         since = max(0.0, now - CONTEXT_SECONDS)
         z = self.zscores()
         transcript = await run_in_thread(transcript_excerpt, self.timing_path, since, now, z)
+        spikes = [s for s in self.chat_pulse.spikes() if since <= s.peak and s.start <= now]
         already = [
             f'{label(c["start"])}-{label(c["end"])} "{c.get("title") or ""}"'
             for c in self.state["clips"]
@@ -431,7 +525,7 @@ class LiveSession:
         try:
             found = await self.hooks.find_moments(build_live_prompt(
                 self.title, transcript, now, newer_than, already,
-                min_seconds=self.min_clip_seconds, max_seconds=self.max_clip_seconds,
+                min_seconds=self.min_clip_seconds, max_seconds=self.max_clip_seconds, chat=spikes,
             ))
         except Exception as exc:
             logger.warning("Live %s: the AI could not read the last minutes: %s", self.task_id, type(exc).__name__)
@@ -488,13 +582,17 @@ class LiveSession:
         add_archive_entry(self.task_id, archive, pieces[0].start, pieces[-1].end)
         record["archive"] = archive.name
         hook_start, hook_end = parse_label(moment.hook_start_time), parse_label(moment.hook_end_time)
+        reasoning = f"Ao vivo: {moment.reason}".strip()
+        spike = next((s for s in self.chat_pulse.spikes() if start <= s.peak and s.start <= end + CHAT_AFTER_CLIP_SECONDS), None)
+        if spike:
+            reasoning += f" · Chat: {spike.summary}"
         teaser = hook_start is not None and hook_end is not None and start <= hook_start < hook_end <= end
         segment = {
             "start_time": label(start),
             "end_time": label(end),
             "text": "",
             "relevance_score": moment.score / 10,
-            "reasoning": f"Ao vivo: {moment.reason}".strip(),
+            "reasoning": reasoning,
             "virality_score": moment.score * 10,
             "hook_score": 0,
             "engagement_score": 0,
@@ -578,6 +676,11 @@ class LiveSession:
         rendering = sum(1 for c in self.state["clips"] if c.get("status") in {"queued", "rendering"})
         if rendering:
             parts.append(f"{rendering} em montagem")
+        news = "" if self.ending else self.chat_news()
+        if news:
+            parts.append(news)
+        elif self.chat and self.chat.connected and not self.ending:
+            parts.append("lendo o chat")
         if self.last_seen and not self.ending:
             parts.append(f"IA viu {self.last_seen}")
         return " · ".join(parts)
@@ -652,6 +755,7 @@ class LiveSession:
                 if self.cancelled:
                     break
                 await self.take_closed_pieces()
+                self.take_chat()
                 if await self.collect_transcripts() and self.look_due():
                     self.start_look()
                 self.trim_buffer()
@@ -680,6 +784,8 @@ class LiveSession:
                     await self.look_task
         finally:
             await self.stop_recording()
+            if self.chat:
+                await self.chat.close()
             for task in self.pending.values():
                 task.cancel()
             await self.renders.put(None)

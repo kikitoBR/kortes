@@ -97,6 +97,9 @@ class Config:
         self.live_min_score = max(1, min(10, int(env_or_default("LIVE_MIN_SCORE", "6"))))
         # A safety cap only: what limits a live's cuts is the minimum score.
         self.live_max_clips = max(1, int(env_or_default("LIVE_MAX_CLIPS", "100")))
+        # The live's public chat (no login): laughter or everybody writing the same
+        # thing at once makes the AI look at that moment right away.
+        self.live_chat_enabled = self._get_bool_env("LIVE_CHAT_ENABLED", True)
         self.live_max_height = max(0, int(env_or_default("LIVE_MAX_HEIGHT", "1080")))
         # Each clip keeps its own minutes of video for later edits this long.
         self.live_archive_days = max(1, int(env_or_default("LIVE_ARCHIVE_DAYS", "7")))

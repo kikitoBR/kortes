@@ -232,6 +232,10 @@ function stepFromMessage(message: string) {
 
 /** A live being recorded: no steps, clips arrive while the stream goes on. */
 function LivePanel({ message, readyCount, status, stopping }: { message: string; readyCount: number; status: string; stopping?: boolean }) {
+  // "🔥 chat explodiu aos 42:10 (muita risada), analisando" gets its own line.
+  const parts = message.split(" · ");
+  const chatNews = parts.find((part) => part.startsWith("🔥"));
+  const headline = parts.filter((part) => part !== chatNews).join(" · ");
   return (
     <section className="overflow-hidden rounded-2xl border bg-background p-5 sm:p-6" aria-live="polite">
       <div className="flex items-start gap-3">
@@ -240,13 +244,18 @@ function LivePanel({ message, readyCount, status, stopping }: { message: string;
           {stopping ? "Parando" : "Ao vivo"}
         </span>
         <div className="min-w-0">
-          <p className="text-lg font-semibold">{message || (status === "queued" ? "Conectando na live..." : "Assistindo a live")}</p>
+          <p className="text-lg font-semibold">{headline || (status === "queued" ? "Conectando na live..." : "Assistindo a live")}</p>
+          {chatNews && (
+            <p className="mt-2 inline-block rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1 text-sm font-medium text-orange-900 dark:border-orange-900 dark:bg-orange-950 dark:text-orange-100">
+              🔥 {chatNews.replace(/^🔥\s*c/u, "C")}
+            </p>
+          )}
           <p className="mt-1 text-sm text-muted-foreground">
             {stopping
               ? "A gravação parou. Os cortes que já estavam em montagem terminam e aparecem aqui."
               : readyCount > 0
                 ? "Os cortes aparecem aqui enquanto a live acontece. Pare quando quiser."
-                : "A IA está ouvindo a live. Cada momento forte vira corte em poucos minutos."}
+                : "A IA está ouvindo a live e acompanhando o chat. Cada momento forte vira corte em poucos minutos."}
           </p>
         </div>
       </div>

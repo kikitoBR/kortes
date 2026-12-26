@@ -391,3 +391,46 @@ async def test_moments_chosen_before_kortes_closed_still_become_cuts(config, tmp
     assert hooks.probes == (0 if stopped else 1) and hooks.prompts == []
     statuses = [c["status"] for c in json.loads((folder / "state.json").read_text())["clips"]]
     assert statuses == ["ready", "missed", "ready"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg required")
+def test_an_opening_ad_does_not_move_the_live_clock(tmp_path):
+    """Twitch: a 30 s ad, then the live with timestamps hours away."""
+    from src.live.capture import probe_piece, recorder_command
+
+    playlist = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:4"]
+    for part, (offset, seconds) in enumerate([(60, 12), (15811, 32)]):
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size=160x90:rate=24:duration={seconds}",
+             "-f", "lavfi", "-i", f"sine=duration={seconds}", "-c:v", "libx264", "-g", "48", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-output_ts_offset", str(offset), "-f", "segment", "-segment_time", "4",
+             "-segment_format", "mpegts", str(tmp_path / f"s{part}_%02d.ts")],
+            check=True, capture_output=True,
+        )
+        if part:
+            playlist.append("#EXT-X-DISCONTINUITY")
+        for segment in sorted(tmp_path.glob(f"s{part}_*.ts")):
+            playlist += ["#EXTINF:4.0,", segment.name]
+    source = tmp_path / "live.m3u8"
+    source.write_text("\n".join([*playlist, "#EXT-X-ENDLIST"]))
+    pieces = tmp_path / "pieces"
+    pieces.mkdir()
+    subprocess.run(
+        recorder_command([{"url": str(source)}], pieces, "p_", 10, realtime=False), check=True, capture_output=True
+    )
+
+    found = [probe_piece(p) for p in sorted(pieces.glob("*.ts"))]
+    assert 4 <= len(found) <= 5  # still 10 s pieces after the ad
+    for before, after in zip(found, found[1:]):
+        assert after["start"] == pytest.approx(before["start"] + before["duration"], abs=0.3)
+        assert after["audio_start"] == pytest.approx(after["start"], abs=0.3)
+
+
+def test_a_clock_that_leaps_is_brought_back():
+    from src.live.session import clock_jump
+
+    assert clock_jump(40.0, 40.0, 0.1) == 0
+    assert clock_jump(70.0, 40.0, 30) == 0  # the stream really stopped for 30 s
+    assert clock_jump(15840.0, 40.0, 0.5) == 15800  # an ad gave way to the live
+    assert clock_jump(-29000.0, 40.0, 0.5) == -29040
+    assert clock_jump(9000.0, 40.0, 300) == 9000 - 340  # five minutes without stream, then a leap

@@ -91,6 +91,15 @@ class ProductionLiveHooks:
             logger.warning("Live %s: could not open the stream: %s", self.task_id, exc)
             return None
 
+    def open_chat(self, stream):
+        """The reader of this live's public chat (None: off, or a link without one)."""
+        from ..live.chat import ChatReader, chat_target
+
+        if not get_config().live_chat_enabled:
+            return None
+        target = chat_target(self.url, stream.video_id)
+        return ChatReader(*target) if target else None
+
     def transcribe(self, audio: Path) -> List[Dict[str, Any]]:
         return transcribe_live_audio(audio, self.processing_mode)
 

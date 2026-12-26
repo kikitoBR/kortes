@@ -105,12 +105,19 @@ A live link (Twitch/Kick channel, or a YouTube video with no duration yet) creat
 `live` (`_detect_live_stream` in `routes/tasks.py`, probing with yt-dlp; at most `LIVE_MAX_CONCURRENT` at once)
 and enqueues `watch_live` on the `supoclip_live` queue, served by the `live-worker` compose service (same image).
 `LiveSession` (`live/session.py`, adapted from SHARINGAN's live agent):
-- **Record:** ffmpeg copies the stream (no re-encode) into `LIVE_PIECE_SECONDS` pieces under
+- **Record:** ffmpeg copies the stream (no re-encode; `-copyts` only for YouTube's separate video and audio, since
+  Twitch's opening ad makes the timestamps jump hours; `clock_jump` guards the live clock) into `LIVE_PIECE_SECONDS` pieces under
   `TEMP_DIR/live/<task>/pieces`. Pieces are deleted once the AI has read past them (rolling buffer, hard cap
   `LIVE_BUFFER_MAX_SECONDS`); each piece's mono AAC is kept in `audio/` (~20 MB/h).
 - **Listen:** each piece is transcribed (AssemblyAI/Whisper, 3 at a time) and its voice energy measured, all on one
   live clock written to `live.transcript_cache.json` next to the never-existing timing path `live.mp4`.
-- **Look:** every `LIVE_ANALYSIS_INTERVAL_SECONDS` of new speech, or 45 s after a strong 🔊🔊 peak, `ai.find_live_moments`
+- **Chat:** `live/chat.py` (`ChatReader`) follows the live's public chat with no login: Twitch anonymous IRC, Kick's
+  chat history polled every 2 s (25 messages a page, so a very fast chat is sampled), YouTube's pop-out chat requests
+  (the full chat, not "Top chat"). Messages go on the live clock (`chat_offset`: a finished piece's end minus its file
+  time) and `live/chat_pulse.py` finds the spikes: different people writing in 10 s against that chat's previous 5 min
+  (crowd, laughter, or one new word many repeat). Bots and `!commands` are dropped, nothing is stored. The prompt lists
+  them under "CHAT REACTIONS"; the AI still decides. No chat = the live is clipped by its voice as before.
+- **Look:** every `LIVE_ANALYSIS_INTERVAL_SECONDS` of new speech, 45 s after a strong 🔊🔊 peak or 15 s after a chat spike, `ai.find_live_moments`
   reads the last 5 min; `filter_moments` keeps finished, non-overlapping moments scoring `LIVE_MIN_SCORE`+.
 - **Cut:** each moment's minutes (−20 s/+10 s) are joined into `archive/clip-NNN.mkv` (`archive.json` maps them to the
   live clock) and rendered by `create_single_clip` with `LiveClipSource` (+ review), then saved to the task as it is
@@ -348,6 +355,7 @@ LIVE_PIECE_SECONDS=30                # Recording piece length (desktop default 2
 LIVE_BUFFER_MAX_SECONDS=1200         # Hard cap on buffered live video
 LIVE_ANALYSIS_INTERVAL_SECONDS=120   # New speech between AI looks (desktop default 60)
 LIVE_MIN_SCORE=6                     # Minimum AI score (1-10) for a live moment to become a clip
+LIVE_CHAT_ENABLED=true               # Follow the live's public chat; its explosions trigger an AI look
 LIVE_MAX_CLIPS=100                   # Safety cap; the minimum score is what limits a live
 LIVE_MAX_HEIGHT=1080                 # Recording quality cap (720 halves disk and bandwidth)
 LIVE_ARCHIVE_DAYS=7                  # How long each live clip's minutes stay for edits

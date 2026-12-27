@@ -224,7 +224,9 @@ class FastWhisper:
             # Our ffmpeg reads it: faster-whisper's own reader breaks on newer PyAV versions.
             audio = _load_audio_part(Path(audio), 0.0, None)
         # One guess per window: five take 1.5x as long for about 1% fewer wrong words.
-        options = {"beam_size": 1, **options}
+        # Music and shouting leave Whisper unsure, and by default it hears the window again up to
+        # five more times, five guesses each: one second try is enough, in about half the time.
+        options = {"beam_size": 1, "best_of": 1, "temperature": [0.0, 0.4], **options}
         found, info = self._model.transcribe(audio, **options)
         on_progress = getattr(_whisper_progress, "callback", None)
         segments = []

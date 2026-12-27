@@ -58,6 +58,7 @@ def test_it_answers_like_openai_whisper_and_reports_progress(faster_whisper, tmp
     path, options = faster_whisper["model"]
     assert path == "folder/small" and options["compute_type"] == "int8" and options["device"] == "cpu"
     assert faster_whisper["options"]["word_timestamps"] and faster_whisper["options"]["language"] == "pt"
+    assert faster_whisper["options"]["temperature"] == [0.0, 0.4]  # unsure: one second try, no more
     assert len(faster_whisper["audio"]) == 20 * RATE  # read by our ffmpeg, never by PyAV
     assert result["text"].strip() == "Olá. Tudo bem?" and result["language"] == "pt"
     assert shares[:3] == [0.25, 0.5, 1.0]

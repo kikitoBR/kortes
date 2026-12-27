@@ -217,7 +217,8 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   PyTorch (extra `desktop`, `--prune openai-whisper`), so the web/Docker keeps openai-whisper. The model (~480 MB) is
   downloaded on the first use, with its percentage on the page (`VideoService.download_whisper`). Audio is always read
   by our ffmpeg: faster-whisper's reader breaks on newer PyAV. Whisper sometimes drops up to 30 s of clear
-  speech; a hole of 5 s+ with a voice in it (VAD) is transcribed again on its own (`FastWhisper._fill_skipped`).
+  speech; a hole of 5 s+ with a voice in it (VAD) is transcribed again on its own (`FastWhisper._fill_skipped`). An unsure window (music, shouting)
+  gets one second try only (`temperature` 0 then 0.4): half the time on a loud gameplay video.
 - openai-whisper (web) reports its progress ("Gerando a transcrição... 42%"): a tqdm bar of ours inside `whisper.transcribe`
   hands the share done to the transcribing thread's callback (`media/transcription._install_whisper_progress_bar`).
 - Whisper holds the whole audio in memory (~4 GB for 2 h), so audio over 15 min is transcribed in 10-min parts

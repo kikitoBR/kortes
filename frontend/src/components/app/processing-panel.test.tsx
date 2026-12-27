@@ -10,14 +10,14 @@ async function panel(edition: string, message: string) {
 }
 
 describe("ProcessingPanel", () => {
-  it("says how long is left and suggests a key when a long video is transcribed on the PC", async () => {
+  it("says how long is left and that the app can be closed when a long video is transcribed on the PC", async () => {
     await panel("desktop", "Gerando a transcrição neste PC... 12%, faltam cerca de 25 min");
     expect(screen.getByText(/faltam cerca de 25 min/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Configurações" }).getAttribute("href")).toBe("/settings");
+    expect(screen.getByText(/continua de onde parou/)).toBeTruthy();
   });
 
   it("says nothing extra for a short video", async () => {
     await panel("desktop", "Gerando a transcrição... 12%");
-    expect(screen.queryByRole("link", { name: "Configurações" })).toBeNull();
+    expect(screen.queryByText(/continua de onde parou/)).toBeNull();
   });
 });

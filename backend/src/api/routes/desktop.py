@@ -22,6 +22,9 @@ from ...desktop import (
     save_settings,
     site_request,
 )
+from ...media import cloud_transcription
+from ...runtime_settings import get_cached_setting
+from ...utils.async_helpers import run_in_thread
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +84,9 @@ async def get_setup(request: Request, db: AsyncSession = Depends(get_db)):
         "license": license_state,
         "assemblyai": {"configured": assemblyai_configured},
         "transcription": "assemblyai" if assemblyai_configured else "whisper",
+        # Included transcription (the Kortes site); local_transcription: the customer keeps the audio on the PC.
+        "included_transcription": await run_in_thread(cloud_transcription.available, config),
+        "local_transcription": get_cached_setting(cloud_transcription.LOCAL_ONLY_SETTING) == "1",
         "whisper_fallback": config.transcription_fallback == "whisper",
         # Signed in (the license comes with the account); a license typed by hand
         # before accounts existed still works.
@@ -219,6 +225,21 @@ async def remove_assemblyai(request: Request, db: AsyncSession = Depends(get_db)
     await resolve_authenticated_user_id(request, db, config)
     await save_settings(db, {"ASSEMBLY_AI_API_KEY": None})
     return {"assemblyai": {"configured": False}}
+
+
+class LocalTranscriptionPayload(BaseModel):
+    enabled: bool
+
+
+@router.post("/local-transcription")
+async def set_local_transcription(
+    payload: LocalTranscriptionPayload, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """On: the audio never leaves this computer, Whisper transcribes everything."""
+    config = get_config()
+    await resolve_authenticated_user_id(request, db, config)
+    await save_settings(db, {cloud_transcription.LOCAL_ONLY_SETTING: "1" if payload.enabled else None})
+    return {"local_transcription": payload.enabled}
 
 
 # Support and "Novidades": relayed to the Kortes site with this PC's license.

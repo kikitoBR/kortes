@@ -22,6 +22,8 @@ export type DesktopSetupState = {
   assemblyai: { configured: boolean };
   transcription: "assemblyai" | "whisper";
   whisper_fallback: boolean;
+  included_transcription?: boolean;
+  local_transcription?: boolean;
   ready: boolean;
 };
 
@@ -49,11 +51,11 @@ async function fetchSetup(): Promise<DesktopSetupState> {
   return (await response.json()) as DesktopSetupState;
 }
 
-async function send(path: string, method: "POST" | "DELETE", key?: string) {
+async function send(path: string, method: "POST" | "DELETE", payload?: Record<string, unknown>) {
   const response = await fetch(`/api/desktop/${path}`, {
     method,
-    headers: key ? { "Content-Type": "application/json" } : undefined,
-    body: key ? JSON.stringify({ key }) : undefined,
+    headers: payload ? { "Content-Type": "application/json" } : undefined,
+    body: payload ? JSON.stringify(payload) : undefined,
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -183,7 +185,7 @@ function LicenseCard({ state, onChange }: { state: DesktopSetupState; onChange: 
   const info = state.license.info;
 
   const activate = async (key: string) => {
-    await send("license", "POST", key);
+    await send("license", "POST", { key });
     setReplacing(false);
     await onChange();
   };
@@ -237,9 +239,25 @@ function LicenseCard({ state, onChange }: { state: DesktopSetupState; onChange: 
 
 function TranscriptionCard({ state, onChange }: { state: DesktopSetupState; onChange: () => Promise<void> }) {
   const [removing, setRemoving] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [error, setError] = useState("");
+  const local = Boolean(state.local_transcription);
+
+  const keepLocal = async (enabled: boolean) => {
+    setSwitching(true);
+    setError("");
+    try {
+      await send("local-transcription", "POST", { enabled });
+      await onChange();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não deu certo. Tente de novo.");
+    } finally {
+      setSwitching(false);
+    }
+  };
 
   const save = async (key: string) => {
-    await send("assemblyai", "POST", key);
+    await send("assemblyai", "POST", { key });
     await onChange();
   };
 
@@ -268,18 +286,35 @@ function TranscriptionCard({ state, onChange }: { state: DesktopSetupState; onCh
             <span className="font-medium">AssemblyAI conectada</span>
           </div>
           <p className="text-sm text-muted-foreground">
-            Se a chave falhar ou os créditos acabarem, o Kortes transcreve com o Whisper no seu computador, sem parar o vídeo.
+            O Kortes usa a sua chave primeiro. Se ela falhar ou os créditos acabarem, ele continua sem ela, sem parar o vídeo.
           </p>
           <Button variant="outline" size="sm" disabled={removing} onClick={() => void remove()}>
-            {removing ? "Removendo…" : "Remover chave e usar só o Whisper"}
+            {removing ? "Removendo…" : "Remover minha chave"}
           </Button>
         </div>
       ) : (
         <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            Recomendado: com uma chave da <strong className="text-foreground">AssemblyAI</strong> a transcrição é rápida e precisa.
-            Sem ela, o Kortes usa o <strong className="text-foreground">Whisper</strong> no seu computador, que é gratuito mas mais lento.
-          </p>
+          <div className="flex items-start gap-2 text-sm">
+            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600">
+              <Check className="size-3.5" />
+            </span>
+            <p className="text-muted-foreground">
+              <strong className="text-foreground">Já incluída, sem conectar nada.</strong>{" "}
+              {local
+                ? "O áudio não sai deste computador: a transcrição é feita aqui, e demora mais."
+                : state.included_transcription
+                  ? "O áudio vai para o servidor do Kortes, que devolve o texto. É mais rápido e deixa o seu computador livre."
+                  : "Agora a transcrição está sendo feita neste computador."}
+            </p>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" className="size-4 accent-brand" checked={local} disabled={switching} onChange={(event) => void keepLocal(event.target.checked)} />
+            Transcrever só neste computador
+          </label>
+          {error ? <p className="text-sm text-destructive">{error}</p> : null}
+          <details className="text-sm">
+            <summary className="cursor-pointer text-muted-foreground">Usar a minha própria chave da AssemblyAI</summary>
+            <div className="mt-4 space-y-4">
           <ol className="space-y-3 text-sm">
             <Step number={1}>
               Crie sua conta na AssemblyAI.{" "}
@@ -296,6 +331,8 @@ function TranscriptionCard({ state, onChange }: { state: DesktopSetupState; onCh
             <Step number={3}>Cole a chave aqui. O Kortes confere na hora se ela funciona.</Step>
           </ol>
           <KeyForm placeholder="Chave da AssemblyAI" buttonLabel="Salvar" onSubmit={save} />
+            </div>
+          </details>
         </div>
       )}
     </Card>

@@ -25,3 +25,15 @@ export async function notifyNewMessage(options: { customer: string; category: st
     // The message is saved either way.
   }
 }
+
+/** Something of the site needs its owner (an API without credit, for example). Never throws. */
+export async function alertOwner(message: string) {
+  const url = process.env.DISCORD_WEBHOOK_URL;
+  if (!url) return;
+  await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content: message.slice(0, 1800), allowed_mentions: { parse: [] } }),
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => {});
+}

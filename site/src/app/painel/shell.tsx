@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { db, describeDbError } from "@/lib/db";
+import { newProblems } from "@/lib/problems";
 import { logout } from "./actions";
 import { Icon, Scissors } from "../brand";
 import { OwnerBrowser } from "../tracking";
@@ -9,6 +10,8 @@ const NAV = [
   { key: "mensagens", href: "/painel", label: "Mensagens", icon: "inbox" },
   { key: "clientes", href: "/painel/clientes", label: "Clientes", icon: "users" },
   { key: "pagamentos", href: "/painel/pagamentos", label: "Pagamentos", icon: "card" },
+  { key: "apis", href: "/painel/apis", label: "APIs", icon: "plug" },
+  { key: "problemas", href: "/painel/problemas", label: "Problemas", icon: "alert" },
   { key: "avisos", href: "/painel/avisos", label: "Avisos", icon: "megaphone" },
 ] as const;
 
@@ -23,8 +26,21 @@ async function openThreads(): Promise<number> {
   }
 }
 
+/** APIs of transcription that stopped for good (no credit, key refused). */
+async function stoppedApis(): Promise<number> {
+  try {
+    const sql = await db();
+    const [row] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM speech_keys WHERE active AND status IN ('no_credit', 'invalid')`;
+    return row?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function Shell({ active, children }: { active: (typeof NAV)[number]["key"]; children: React.ReactNode }) {
-  const open = await openThreads();
+  const [open, stopped, problems] = await Promise.all([
+    openThreads(), stoppedApis(), db().then(newProblems).catch(() => 0),
+  ]);
   return (
     <div className="pnl">
       <OwnerBrowser />
@@ -39,6 +55,8 @@ export async function Shell({ active, children }: { active: (typeof NAV)[number]
               <Icon name={item.icon} />
               <span className="label">{item.label}</span>
               {item.key === "mensagens" && open ? <span className="count">{open}</span> : null}
+              {item.key === "apis" && stopped ? <span className="count">{stopped}</span> : null}
+              {item.key === "problemas" && problems ? <span className="count">{problems}</span> : null}
             </Link>
           ))}
         </nav>

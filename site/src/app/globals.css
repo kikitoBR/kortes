@@ -193,6 +193,25 @@ code { font-family: ui-monospace, "Cascadia Code", monospace; font-size: 12px; b
 .stat span { font-size: 13px; color: var(--muted); }
 .stat.accent b { color: var(--brand); }
 
+.api-meter { display: grid; gap: 6px; }
+.api-meter-track { height: 8px; border-radius: 999px; background: var(--bg-2); border: 1px solid var(--border); overflow: hidden; }
+.api-meter-track span { display: block; height: 100%; border-radius: 999px; background: var(--brand); }
+.api-meter-track span.warn { background: var(--warn); }
+.api-meter-track span.danger { background: var(--danger); }
+.api-stats .stat { padding: 14px 16px; }
+.pnl-main > .alert { margin-bottom: 16px; }
+.api-stats { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.api-stats .stat b { font-size: 19px; white-space: nowrap; }
+.problem { align-content: start; gap: 10px; }
+.problem p { margin: 0; }
+.problem .problem-detail { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--bg-2); color: var(--muted); overflow-wrap: anywhere; }
+.api-key { align-content: start; }
+.api-email { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.api-order { list-style: none; padding: 0; margin: 0 auto 18px; display: flex; flex-wrap: wrap; gap: 8px 28px; font-size: 14px; font-weight: 600; }
+.api-order li { position: relative; display: flex; align-items: center; gap: 8px; }
+.api-order li + li::before { content: "→"; position: absolute; left: -21px; color: var(--faint); }
+.api-order b { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--brand-soft); color: var(--brand-ink); }
+
 .toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
 .toolbar .search { position: relative; flex: 1; min-width: 220px; }
 .toolbar .search svg { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }

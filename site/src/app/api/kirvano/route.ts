@@ -6,6 +6,7 @@ import { linkPurchase } from "@/lib/flow";
 import { json } from "@/lib/http";
 import { sendWelcome } from "@/lib/mail";
 import { eventLabel, UNPAID_EVENTS } from "@/lib/payments";
+import { noteProblem, recordProblem } from "@/lib/problems";
 import { clientIp, underLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -97,7 +98,11 @@ export async function POST(request: Request) {
   const [logged] = await sql<{ id: string }[]>`
     INSERT INTO payment_events (provider, event, email, result, payload, dedupe_key)
     VALUES ('kirvano', ${event}, ${email}, ${status}, ${sql.json(body as never)}, ${dedupe}) RETURNING id`;
-  if (!ok) return json({ ok: false }, 401);
+  const problem = (message: string) => recordProblem(sql, { code: "payment", message: [eventLabel(event), email, message].filter(Boolean).join(" · ") });
+  if (!ok) {
+    await problem(status);
+    return json({ ok: false }, 401);
+  }
 
   const finish = async (result: string, applied = false) => {
     await sql`UPDATE payment_events SET result = ${result}, applied = ${applied} WHERE id = ${logged.id}`;
@@ -108,7 +113,10 @@ export async function POST(request: Request) {
     if (done) return finish("já processado (reenvio)");
   }
   if (UNPAID_EVENTS.includes(event)) return finish(`${eventLabel(event).toLowerCase()}: ainda não pagou`);
-  if (!validEmail(email)) return finish("sem e-mail do comprador");
+  if (!validEmail(email)) {
+    await problem("sem e-mail do comprador");
+    return finish("sem e-mail do comprador");
+  }
 
   // The license server is told after Kirvano has its answer (5 s limit).
   const apply = async (accountId: string, next: Plan, until: Date | null) => {
@@ -121,7 +129,10 @@ export async function POST(request: Request) {
 
   if (event === "SALE_APPROVED" || event === "SUBSCRIPTION_RENEWED") {
     const bought = planFrom(body);
-    if (!bought) return finish("pago, mas não reconheci o plano (veja KIRVANO_PLANS)");
+    if (!bought) {
+      await problem("pago, mas não reconheci o plano");
+      return finish("pago, mas não reconheci o plano (veja KIRVANO_PLANS)");
+    }
     if (!account) {
       const [row] = await sql`
         INSERT INTO accounts (email, name, source) VALUES (${email}, ${str(customer.name).slice(0, 120)}, 'kirvano') RETURNING *`;
@@ -138,7 +149,10 @@ export async function POST(request: Request) {
       until = new Date(current.plan_until);
     }
     await apply(current.id, effective, effective === "lifetime" ? null : until);
-    after(() => linkPurchase(sql, raw, current.id).catch((error) => console.error("kirvano: visita não ligada à compra", error)));
+    after(() => linkPurchase(sql, raw, current.id).catch((error) => {
+      console.error("kirvano: visita não ligada à compra", error);
+      return noteProblem("server", `Visita não ligada à compra: ${error instanceof Error ? error.message : error}`);
+    }));
     if (event === "SALE_APPROVED") after(() => sendWelcome(email, { firstAccess: !current.password_hash }));
     return finish(`plano ${PLAN_LABELS[effective]}${effective === "lifetime" ? "" : day(until)}`, true);
   }

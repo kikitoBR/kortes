@@ -31,6 +31,7 @@ from .common import (
     _whisper,
     logger,
 )
+from . import cloud_transcription
 from .ffmpeg import (
     ffprobe_duration,
     run_ffmpeg_command,
@@ -461,13 +462,15 @@ WHISPER_HOLE_VOICE_SECONDS = 2.0
 
 
 def transcribes_on_this_pc(runtime_config: Any) -> bool:
-    """Whether the next transcription starts on local Whisper (a failing AssemblyAI key can still end there)."""
+    """Whether the next transcription starts on local Whisper (a failing key or the site can still end there).
+    May ask the Kortes site: not for the event loop."""
     if runtime_config.transcription_provider == "whisper":
         return True
     return (
         runtime_config.transcription_provider == "assemblyai"
         and getattr(runtime_config, "transcription_fallback", None) == "whisper"
         and not runtime_config.assembly_ai_api_key
+        and not cloud_transcription.available(runtime_config)
     )
 
 
@@ -670,7 +673,7 @@ def _whisper_result_to_transcript_data(whisper_result: Dict[str, Any]) -> Dict[s
                 "start": int(w["start"] * 1000) if isinstance(w.get("start"), float) else int(w.get("start", 0)),
                 "end": int(w["end"] * 1000) if isinstance(w.get("end"), float) else int(w.get("end", 0)),
                 "confidence": w.get("probability", w.get("confidence", 1.0)),
-                "speaker": None,
+                "speaker": w.get("speaker"),
             }
             for w in segment.get("words") or []
         ]
@@ -796,13 +799,12 @@ def get_video_transcript(
         # Kortes Desktop: the customer's AssemblyAI key when there is one, local
         # Whisper when there is none or it fails (no credit, revoked, offline).
         if not runtime_config.assembly_ai_api_key:
-            logger.info("No AssemblyAI key: transcribing with local Whisper")
-            return _get_transcript_with_whisper(video_path, runtime_config, on_progress)
+            return get_transcript_without_own_key(video_path, runtime_config, on_progress)
         try:
             return _get_transcript_with_assemblyai(video_path, speech_model, runtime_config)
         except Exception as exc:
-            logger.warning("AssemblyAI failed (%s); transcribing with local Whisper instead", exc)
-            return _get_transcript_with_whisper(video_path, runtime_config, on_progress)
+            logger.warning("AssemblyAI failed (%s); transcribing without the customer's key", exc)
+            return get_transcript_without_own_key(video_path, runtime_config, on_progress)
     return _get_transcript_with_assemblyai(video_path, speech_model, runtime_config)
 
 
@@ -893,6 +895,37 @@ def _get_transcript_with_assemblyai(
     except Exception as e:
         logger.error(f"Error in AssemblyAI transcription: {e}")
         raise
+
+
+def get_transcript_without_own_key(
+    video_path: Path, runtime_config, on_progress=None, speakers: bool = True
+) -> str:
+    """Kortes Desktop: through the Kortes site when it can take it, else local Whisper."""
+    if not cloud_transcription.available(runtime_config):
+        logger.info("Transcribing with local Whisper")
+        return _get_transcript_with_whisper(video_path, runtime_config, on_progress)
+    audio_path = _prepare_audio_for_transcription(video_path)
+    duration = _audio_seconds(audio_path)
+    language = runtime_config.transcription_language or None
+    if not duration:
+        return _get_transcript_with_whisper(video_path, runtime_config, on_progress)
+
+    def on_this_pc(start: float, seconds: float) -> List[Dict[str, Any]]:
+        model = _get_whisper_model(runtime_config.whisper_model)
+        with _whisper_lock:
+            result = _whisper_transcribe(
+                model, _load_audio_part(audio_path, start, seconds), language.split("_", 1)[0] if language else None, None
+            )
+        return result.get("segments") or []
+
+    saved_path = video_path.with_name(f"{video_path.stem}.cloud_parts.json")
+    result = drop_whisper_hallucinations(cloud_transcription.transcribe(
+        audio_path, duration, language, runtime_config, saved_path, on_this_pc, on_progress, speakers
+    ))
+    formatted_lines = format_transcript_for_analysis(result)
+    cache_transcript_data(video_path, result)
+    saved_path.unlink(missing_ok=True)
+    return "\n".join(formatted_lines)
 
 
 def _get_transcript_with_whisper(video_path: Path, runtime_config, on_progress=None) -> str:

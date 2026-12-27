@@ -21,6 +21,9 @@ O site do Kortes (Next.js, na Vercel). Por enquanto:
   - **Avisos:** as "Novidades" que aparecem no app de todos os clientes (link externo ou página do app).
   - **Clientes:** as contas. Mudar plano, liberar a troca de PC, dar ou zerar cortes grátis do PC, bloquear,
     gerar link de nova senha, anotações e criar conta à mão.
+  - **APIs:** as contas da AssemblyAI e da Groq que transcrevem os vídeos de todos os clientes, com quanto falta de cada uma.
+  - **Problemas:** tudo o que deu errado, um cartão por causa, com o que fazer: APIs, erros do site, o que o app não
+    conseguiu fazer por elas e vídeos que falharam (`src/lib/problems.ts`, tabela `problems`, 30 dias).
   - **Pagamentos:** cada chamada da Kirvano como chegou e o que o site fez com ela.
 - `/api/kirvano`: o webhook da Kirvano (veja abaixo).
 - `/api/v1/*`: o que o app chama
@@ -51,6 +54,22 @@ As tabelas são criadas sozinhas na primeira chamada (não há migração para r
   mesmo PC não dá cortes novos. "Dar cortes extras" no painel libera mais.
 - **Chaves antigas:** quem digitou uma `kl_` antes das contas continua cortando sem limite. A chave de uma
   conta não vale fora dela (o site guarda o hash da chave atual de cada conta).
+
+## Transcrição
+
+O app manda o áudio em partes de 5 min para `POST /api/v1/transcribe` (sessão `ks_`), e o site repassa a uma das
+suas contas (`src/lib/speech.ts`). As chaves ficam só no banco, criptografadas; o cliente não conecta nada.
+- **Ordem:** AssemblyAI, Groq e, sem nenhuma disponível, o PC do cliente (dá para inverter as duas em Painel → APIs).
+  Quem conectou a própria chave da AssemblyAI continua usando a dela.
+- **AssemblyAI** responde depois: o app pergunta em `GET /api/v1/transcribe/{id}`. Uma conta é usada até o fim antes da
+  próxima. Ela não informa o saldo pela API: o "quanto falta" é o crédito informado menos as horas usadas.
+- **Groq** responde na hora. As contas se revezam. Os limites começam nos da documentação e são corrigidos pelo que a
+  própria Groq responde. Eles valem por organização, não por chave.
+- Uma conta sem crédito ou com a chave recusada sai da fila, aparece no menu e avisa no Discord; no limite, volta sozinha.
+- **Por cliente:** 3 h por dia no Grátis e 12 h no Pro (Painel → APIs → Regras), por conta e por PC. Acima disso, no PC.
+- Cada conta da AssemblyAI recebe no máximo "Áudios ao mesmo tempo" (5 na conta grátis; acima disso ela põe em fila).
+  Depois que o app recebe o texto, `DELETE /api/v1/transcribe/{id}` apaga a cópia na AssemblyAI.
+- `speech_jobs` guarda só a duração de cada parte, nunca o áudio nem o texto.
 
 ## Kirvano
 

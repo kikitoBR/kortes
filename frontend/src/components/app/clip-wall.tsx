@@ -302,8 +302,7 @@ export function ProcessingPanel({ status, progress, message, readyCount, live = 
       </div>
       {isDesktop && /neste PC/.test(message) && (
         <p className="border-t bg-muted/40 px-5 py-3 text-sm text-muted-foreground sm:px-6">
-          Vídeo longo leva mais tempo para transcrever no computador. Pode deixar o Kortes aberto e usar o PC: se ele for fechado, continua de onde parou. Para ir mais rápido nos próximos, use uma chave da AssemblyAI em{" "}
-          <Link href="/settings" className="font-medium text-foreground underline underline-offset-4">Configurações</Link>.
+          Vídeo longo leva mais tempo para transcrever no computador. Pode deixar o Kortes aberto e usar o PC: se ele for fechado, continua de onde parou.
         </p>
       )}
       {progress > 0 && <p className="sr-only">{progress}% concluído</p>}

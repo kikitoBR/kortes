@@ -27,6 +27,7 @@ RUNTIME_SETTING_KEYS: tuple[str, ...] = (
     "PEXELS_API_KEY",
     # Kortes Desktop: the signed-in account's session on kortes.com.br.
     "KORTES_ACCOUNT_TOKEN",
+    "KORTES_LOCAL_TRANSCRIPTION",
 )
 
 PROCESS_ENV_SETTING_KEYS = frozenset(

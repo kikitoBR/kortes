@@ -5,6 +5,7 @@
 // Without either, the link goes to the server log and the panel can make one by hand.
 
 import nodemailer from "nodemailer";
+import { noteProblem } from "./problems";
 
 const SITE = (process.env.SITE_URL || "https://kortes.com.br").replace(/\/$/, "");
 
@@ -46,6 +47,7 @@ export async function sendPasswordReset(email: string, token: string) {
   const link = resetUrl(token);
   if (!mailConfigured()) {
     console.warn(`[kortes] e-mail não configurado (SMTP_HOST ou RESEND_API_KEY): link de redefinição para ${email}: ${link}`);
+    await noteProblem("mail", `O envio de e-mails do site não está configurado. ${email} pediu uma nova senha.`);
     return;
   }
   const mail: Mail = {
@@ -69,6 +71,7 @@ async function deliver(mail: Mail, what: string) {
     await (process.env.SMTP_HOST ? sendSmtp(mail) : sendResend(mail));
   } catch (error) {
     console.error(`[kortes] e-mail de ${what} falhou`, error instanceof Error ? error.message : error);
+    await noteProblem("mail", `E-mail de ${what} para ${mail.to}: ${error instanceof Error ? error.message : error}`);
   }
 }
 

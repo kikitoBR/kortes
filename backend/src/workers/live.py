@@ -31,13 +31,16 @@ def transcribe_live_audio(audio: Path, processing_mode: str = "fast") -> List[Di
     from ..media.transcription import (
         _get_transcript_with_assemblyai,
         _get_transcript_with_whisper,
+        get_transcript_without_own_key,
         load_cached_transcript_data,
     )
 
     config = get_config()
     whisper_fallback = config.transcription_fallback == "whisper"
-    if config.transcription_provider == "whisper" or (whisper_fallback and not config.assembly_ai_api_key):
+    if config.transcription_provider == "whisper":
         _get_transcript_with_whisper(audio, config)
+    elif whisper_fallback and not config.assembly_ai_api_key:
+        get_transcript_without_own_key(audio, config, speakers=False)
     else:
         # YouTube captions do not exist for a stream in progress.
         model = config.fast_mode_transcript_model if processing_mode == "fast" else "best"
@@ -46,8 +49,8 @@ def transcribe_live_audio(audio: Path, processing_mode: str = "fast") -> List[Di
         except Exception:
             if not whisper_fallback:
                 raise
-            # Kortes Desktop: the customer's AssemblyAI key failed; Whisper on this PC.
-            _get_transcript_with_whisper(audio, config)
+            # Kortes Desktop: the customer's AssemblyAI key failed; the Kortes site or this PC.
+            get_transcript_without_own_key(audio, config, speakers=False)
     words = (load_cached_transcript_data(audio) or {}).get("words") or []
     audio.with_suffix(".transcript_cache.json").unlink(missing_ok=True)
     audio.with_name(f"{audio.stem}.transcription.mp3").unlink(missing_ok=True)

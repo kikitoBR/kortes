@@ -6,11 +6,12 @@ export const metadata: Metadata = pageMeta({ title: "Privacidade · Kortes", des
 
 const SECTIONS = [
   { h: "Seus vídeos ficam no seu computador", p: [
-    "O Kortes baixa, processa e guarda os vídeos e os cortes no seu próprio computador. Eles não são enviados para os nossos servidores.",
+    "O Kortes baixa, processa e guarda os vídeos e os cortes no seu próprio computador. Eles não são enviados para os nossos servidores: para transcrever, pode ir só o áudio, como explicado abaixo.",
   ] },
   { h: "O que vai para a inteligência artificial", p: [
     "Para escolher e revisar os cortes, o texto do que é falado no vídeo (a transcrição) é enviado ao nosso servidor de inteligência artificial e aos provedores de IA que ele usa.",
-    "A transcrição é feita no seu computador ou, se você conectar uma chave da AssemblyAI, por ela: nesse caso o áudio é enviado à AssemblyAI, sob a política de privacidade dela.",
+    "Para transcrever, o áudio do vídeo ou da live passa pelo nosso servidor, que o entrega a um serviço de transcrição, a AssemblyAI ou a Groq, sob a política de privacidade de cada um. Eles podem usar o áudio para melhorar os próprios serviços, conforme essas políticas. O nosso servidor não guarda o áudio nem o texto: só quanto tempo de áudio foi transcrito, para controlar o uso, e o motivo quando algo falha. Depois que o seu computador recebe o texto, pedimos à AssemblyAI que apague a cópia dela.",
+    "Se preferir que o áudio não saia do seu computador, escolha isso em Configurações, Transcrição. Se você conectar a sua própria chave da AssemblyAI, o áudio vai direto do seu computador para ela.",
   ] },
   { h: "Dados que guardamos", p: [
     "Conta: e-mail, nome (se você informar), senha protegida (não conseguimos ler a sua senha), plano e data de validade.",
@@ -25,7 +26,7 @@ const SECTIONS = [
     "Cookies de anúncios (Meta e TikTok) só são usados se você aceitar quando o site perguntar. Para mudar de ideia ou apagar o código da visita, limpe os dados deste site no seu navegador.",
   ] },
   { h: "Com quem os dados são compartilhados", p: [
-    "Apenas com os serviços necessários para o Kortes funcionar: hospedagem e medição do site, banco de dados, envio de e-mails, pagamento e inteligência artificial. Não vendemos seus dados.",
+    "Apenas com os serviços necessários para o Kortes funcionar: hospedagem e medição do site, banco de dados, envio de e-mails, pagamento, transcrição e inteligência artificial. Não vendemos seus dados.",
   ] },
   { h: "Seus direitos", p: [
     "Pela Lei Geral de Proteção de Dados (LGPD), você pode pedir para ver, corrigir ou apagar os seus dados. Peça pelo botão de mensagens do Kortes. Podemos precisar manter registros de pagamento pelo prazo que a lei exige.",
@@ -36,5 +37,5 @@ const SECTIONS = [
 ];
 
 export default function PrivacyPage() {
-  return <LegalPage title="Privacidade" updated="26 de dezembro de 2026" sections={SECTIONS} />;
+  return <LegalPage title="Privacidade" updated="27 de dezembro de 2026" sections={SECTIONS} />;
 }

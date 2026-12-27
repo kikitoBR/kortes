@@ -58,7 +58,7 @@ const FAQ = [
   { q: "Os cortes longos monetizam no YouTube?", a: "Você escolhe a duração: curto, médio, longo ou automático. No longo, nenhum corte fica abaixo de 60 segundos, o mínimo que o YouTube monetiza." },
   { q: "Em quais plataformas funciona?", a: "Lives da Twitch, da Kick e do YouTube enquanto estão no ar, e vídeos do YouTube ou arquivos seus de até 10 horas." },
   { q: "Roda em qual sistema?", a: "Windows 10 e 11 (64 bits). O Kortes é um programa: os vídeos são processados no seu computador." },
-  { q: "E a transcrição das legendas?", a: "Usa a sua chave da AssemblyAI, se você tiver uma, ou o Whisper direto no seu PC, sem custo." },
+  { q: "E a transcrição das legendas?", a: "Já vem incluída, sem criar conta em outro site. Se preferir, o Kortes também transcreve direto no seu PC." },
   { q: "Como recebo as novidades?", a: "O Kortes se atualiza sozinho. Os avisos da equipe aparecem em Novidades, dentro do app." },
   { q: "E se eu precisar de ajuda?", a: "O botão de mensagens dentro do Kortes fala direto com a equipe. A resposta chega ali mesmo." },
 ];

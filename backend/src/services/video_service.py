@@ -672,7 +672,8 @@ class VideoService:
             )
             if not transcript or needs_word_timings:
                 # A long video on local Whisper takes a while: say so, and how long is left.
-                long_video = bool(file_duration and file_duration >= LONG_TRANSCRIPTION_SECONDS)
+                on_pc = bool(progress_callback) and await run_in_thread(transcribes_on_this_pc, runtime_config)
+                long_video = on_pc and bool(file_duration and file_duration >= LONG_TRANSCRIPTION_SECONDS)
                 first: Dict[str, float] = {}
 
                 async def transcription_progress(share: float) -> None:
@@ -690,7 +691,7 @@ class VideoService:
                             message += f", {time_left_label(left)}"
                     await progress_callback(30 + int(share * 15), message, "processing")
 
-                if progress_callback and transcribes_on_this_pc(runtime_config):
+                if progress_callback and on_pc:
                     if await run_in_thread(whisper_needs_download, runtime_config):
                         await VideoService.download_whisper(runtime_config.whisper_model, progress_callback)
                     if whisper_is_busy():

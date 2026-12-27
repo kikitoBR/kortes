@@ -8,6 +8,7 @@ import type postgres from "postgres";
 
 import { db } from "./db";
 import { createLicense, rotateLicense, syncLicense } from "./license-admin";
+import { recordProblem } from "./problems";
 
 const scrypt = promisify(scryptCb) as (password: string, salt: Buffer, keylen: number) => Promise<Buffer>;
 
@@ -300,6 +301,7 @@ export async function keepLicenseInStep(sql: postgres.Sql, account: Account): Pr
     return true;
   } catch (error) {
     console.error("[kortes] servidor de licenças não recebeu o plano", error instanceof Error ? error.message : error);
+    await recordProblem(sql, { code: "license", message: error instanceof Error ? error.message : String(error), accountId: account.id });
     return false;
   }
 }

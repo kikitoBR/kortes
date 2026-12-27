@@ -199,6 +199,63 @@ CREATE TABLE IF NOT EXISTS visitors (
 );
 CREATE INDEX IF NOT EXISTS visitors_seen ON visitors (last_seen_at DESC);
 CREATE INDEX IF NOT EXISTS payment_events_email ON payment_events (email, created_at DESC);
+-- The owner's AssemblyAI and Groq keys (encrypted, lib/speech.ts) and each part of audio sent through them. Painel → APIs.
+CREATE TABLE IF NOT EXISTS speech_keys (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  provider text NOT NULL,
+  label text NOT NULL DEFAULT '',
+  email text NOT NULL DEFAULT '',
+  secret text NOT NULL,
+  fingerprint text NOT NULL UNIQUE,
+  hint text NOT NULL DEFAULT '',
+  active boolean NOT NULL DEFAULT true,
+  status text NOT NULL DEFAULT 'ok',
+  detail text NOT NULL DEFAULT '',
+  retry_at timestamptz,
+  hour_limit integer,
+  day_limit integer,
+  request_limit integer,
+  parallel_limit integer,
+  credit_usd numeric,
+  credit_from timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS speech_jobs (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  key_id uuid REFERENCES speech_keys(id) ON DELETE SET NULL,
+  provider text NOT NULL,
+  account_id uuid REFERENCES accounts(id) ON DELETE SET NULL,
+  device text NOT NULL DEFAULT '',
+  seconds double precision NOT NULL DEFAULT 0,
+  status text NOT NULL DEFAULT 'working',
+  remote_id text NOT NULL DEFAULT '',
+  error text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS speech_jobs_key ON speech_jobs (key_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS speech_jobs_time ON speech_jobs (created_at DESC);
+CREATE TABLE IF NOT EXISTS speech_settings (
+  id integer PRIMARY KEY CHECK (id = 1),
+  enabled boolean NOT NULL DEFAULT true,
+  first text NOT NULL DEFAULT 'assemblyai',
+  free_hours numeric NOT NULL DEFAULT 3,
+  pro_hours numeric NOT NULL DEFAULT 12,
+  speakers boolean NOT NULL DEFAULT true
+);
+-- What went wrong (lib/problems.ts, Painel → Problemas); failed videos come from cut_jobs.
+CREATE TABLE IF NOT EXISTS problems (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  code text NOT NULL,
+  message text NOT NULL DEFAULT '',
+  provider text NOT NULL DEFAULT '',
+  key_id uuid REFERENCES speech_keys(id) ON DELETE SET NULL,
+  account_id uuid REFERENCES accounts(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS problems_time ON problems (created_at DESC);
+CREATE TABLE IF NOT EXISTS problems_seen (id integer PRIMARY KEY CHECK (id = 1), seen_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS rate_limits (
   key text PRIMARY KEY,
   hits integer NOT NULL DEFAULT 0,

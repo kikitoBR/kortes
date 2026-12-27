@@ -146,6 +146,17 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   user, created by `getServerSession`), `src/middleware.ts` sends web-only pages home and 404s their API routes,
   no analytics/attribution/feedback/announcements, `/setup` first-run page (license, then AssemblyAI or Whisper),
   the same cards in Configurações.
+- **Included transcription** (`media/cloud_transcription.py` ↔ `site/src/lib/speech.ts`): with no key of the customer's,
+  the app sends the audio in 5-min MP3 parts (6 s overlap, 3 at a time) to `POST /api/v1/transcribe`; the site passes
+  each to one of the owner's accounts (Painel → APIs: AssemblyAI first, then Groq; keys encrypted in `speech_keys`,
+  each with its account e-mail) and answers lines, or an id to poll (`GET /api/v1/transcribe/{id}`). A part no account
+  takes is done by local Whisper, and the PC does not ask again for 5 min. Done parts stay in `<stem>.cloud_parts.json`.
+  Limits per customer in `speech_settings` (3 h/day free, 12 h Pro). Order in the app: the customer's own AssemblyAI
+  key, the site, Whisper. "Transcrever só neste computador" (`KORTES_LOCAL_TRANSCRIPTION`) keeps the audio on the PC.
+  An AssemblyAI account gets at most its `parallel_limit` parts at once (5 free, 200+ paid); once the app has the text,
+  `DELETE /api/v1/transcribe/{id}` deletes it there. Every failure goes to **Painel → Problemas** (`site/src/lib/problems.ts`,
+  table `problems`, one card per cause): APIs, site errors (`errorResponse`, `instrumentation.ts`), mail, payments, the
+  license server, what the app reports (`POST /api/v1/transcribe/report`) and failed videos (`cut_jobs.error`).
 - **Support and "Novidades":** the floating support button (`components/desktop/desktop-support.tsx`) and the
   announcements go through `/desktop/support*` and `/desktop/announcements` (`desktop.site_request`) to the Kortes
   site (`KORTES_SITE_URL`, default `https://kortes.com.br`) with the license, device id and `KORTES_APP_VERSION`.

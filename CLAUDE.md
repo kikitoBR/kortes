@@ -475,12 +475,13 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   exact frame of a scene cut (`exact_scene_cuts`). The whole picture over a blur is only `vertical_blur`, never mixed in.
 - **Who the crop follows** (`media/talking_face.py`; `vertical`, "Auto 9:16";
   `vertical_pan`, the old "Seguir orador", is off the page and renders the same, for old videos and the API):
-  in every scene with two or more faces, whoever is talking, read by the lips and so with no speaker labels (Groq and
-  Whisper write none). Each mouth is compared with its own usual level in that seat, never with the others' (a listener
-  in profile can seem to move more); hair and clothes tell who is the same person in another angle; changing person has
-  a price, and never happens within 1 s of a scene cut. AssemblyAI's labels only make that price lower between turns.
-  Measured on 4 clips of a 3-person, multi-camera interview against the transcript: right 95-99% of the time; it can still
-  miss a question of a few seconds in a wide shot, where faces are small. Costs ~4 s per 45 s of 1080p. When it fails:
+  in every scene with two or more faces, whoever is talking. A small trained model (LR-ASD, MIT, 3.4 MB ONNX in
+  `media/models/`, run with onnxruntime) looks at each face while it hears the voice, so no speaker labels are needed
+  (Groq and Whisper write none). Changing person has a price, and never happens within 1 s of a scene cut; AssemblyAI's
+  labels only make that price lower between turns; hair and clothes tell who is the same person in another angle.
+  Do not go back to rules about how much a mouth moves: tuned on one studio interview (95-99%), they got 62-72% on
+  street interviews. The model, with nothing tuned: 96-100% on 6 street clips and 92-97% on 4 studio ones, against the
+  transcript. Costs ~7 s for a 43 s clip with two faces. When it fails:
   the labels' own framing (`speaker_framing`), then the biggest face. `SPEAKER_FRAMING=false` turns it off.
 - Webcam layouts (`WEBCAM_OUTPUT_FORMATS`): `vertical_gameplay` (webcam top), `vertical_gameplay_bottom` (game top),
   `vertical_cam_float` (game full screen, webcam 480 px wide floating at 40,300 with a white border). `vertical_blur`

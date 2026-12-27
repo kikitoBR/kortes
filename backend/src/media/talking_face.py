@@ -1,16 +1,19 @@
-"""Who is talking, seen in the picture alone: the face whose lips move more than they do when it is quiet.
+"""Who is talking, seen in the picture and heard in the sound.
 
 Groq and Whisper write the words but not who said them, and one angle of a multi-camera interview puts people
-where another angle had someone else. So every scene with two or more faces is read by the lips (head motion
-removed). A listener seen in profile can move more on the picture than a speaker facing the camera, so a mouth is
-not compared with the others but with its own usual level in that seat, learned from the whole clip. A price for
-every change of person keeps the frame from flickering, and across a scene cut the clothes and hair tell who is
-the same person. Speaker labels, when the transcript has them (AssemblyAI), only make changing person cheap
-between two turns and dear inside one.
+where another angle had someone else. So in every scene with two or more faces a small model trained for this
+(LR-ASD, ``models/README.md``) looks at each face while it listens to the voice and says how likely that face is
+to be the one talking. Rules about how much a mouth moves do not carry from one video to another: a bearded
+listener seen in profile moves as much as a speaker, and the microphone hides mouths. A price for every change of
+person keeps the frame from flickering, and across a scene cut the clothes and hair tell who is the same person.
+Speaker labels, when the transcript has them (AssemblyAI), only make changing person cheap between two turns and
+dear inside one.
 """
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import os
 import subprocess
 
 import cv2
@@ -21,29 +24,24 @@ from .ffmpeg import round_to_even
 from .speaker_framing import (
     LIP_PROC_WIDTH,
     WIDE_SHOT_MIN_SECONDS,
-    _nearest_face_box,
     analyze_speaker_clip,
     cluster_face_positions,
     shot_trajectory_pieces,
 )
 
-LIP_FPS = 10.0
-# A mouth closes between words: only its movement over about a second tells who talks.
-LIP_SMOOTH_SECONDS = 1.0
+MODEL_PATH = Path(__file__).parent / "models" / "talking_face_lr_asd.onnx"
+# What the model was trained on: 25 pictures and 100 sound frames a second, faces of 112x112 in grey.
+FPS = 25
+SOUND_RATE = 16000
+SOUND_FRAMES = 4  # per picture
+FACE_SIZE = 112
+# Faces read at once: 10 s is more than the model needs to tell, and keeps the memory small.
+WINDOW_FRAMES = 10 * FPS
 # What a change of person costs, in points of evidence (a clear second is worth up to EVIDENCE_LIMIT).
 SWITCH_COST = 2.5
 EVIDENCE_LIMIT = 3.0
-# Leaving the person on screen when the film cuts to another angle costs this many times more: the angle itself
-# changes how much every mouth seems to move.
-CUT_COST = 2.0
-# Faces narrower than this share of the crop are read less well: their evidence weighs less, down to a floor.
-CLEAR_FACE, SMALL_FACE_TRUST = 0.25, 0.3
-# A talking mouth moves about this many times more than the same mouth when quiet; the spread is of its logarithm.
-TALKING_RATIO = 1.6
-MOVEMENT_SPREAD = 0.35
-# The quiet level assumed for a seat, and how many seconds of film it weighs against what is measured.
-QUIET_LEVEL = 0.75
-QUIET_LEVEL_SECONDS = 15.0
+# Leaving the person on screen when the film cuts to another angle costs this many times more.
+CUT_COST = 1.0
 # How alike two people must look (0 to 1) to be held as the same across a cut, and what tells two apart.
 SAME_LOOK = 0.4
 LOOK_GAP = 0.25
@@ -52,7 +50,8 @@ EDGE_SECONDS = 1.0
 # With speaker labels: the same cost, times this between two turns / inside one.
 AT_TURN, INSIDE_TURN = 0.3, 2.5
 TURN_SLACK_SECONDS = 0.6
-MIN_FACE_PIXELS = 12
+# Smaller than this (in the 1280 px wide picture) nobody can tell a mouth.
+MIN_FACE_PIXELS = 16
 LOOK_BINS = (6, 8, 8)
 
 Piece = Tuple[float, float, float, float]
@@ -65,71 +64,168 @@ def scenes(scene_cuts: Sequence[float], duration: float) -> List[Shot]:
     return list(zip(edges, edges[1:]))
 
 
-def lip_movement(
+@lru_cache(maxsize=1)
+def _model() -> Any:
+    import onnxruntime
+
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+    options.log_severity_level = 3
+    return onnxruntime.InferenceSession(str(MODEL_PATH), options, providers=["CPUExecutionProvider"])
+
+
+@lru_cache(maxsize=1)
+def _mel_filters() -> np.ndarray:
+    """26 triangular filters over the 257 bins of a 512-point spectrum."""
+    top = 2595 * np.log10(1 + SOUND_RATE / 2 / 700)
+    edges = np.floor(513 * 700 * (10 ** (np.linspace(0, top, 28) / 2595) - 1) / SOUND_RATE)
+    bins = np.arange(257)
+    rows = []
+    for low, middle, high in zip(edges, edges[1:], edges[2:]):
+        up, down = (bins - low) / (middle - low), (high - bins) / (high - middle)
+        rows.append(np.where((bins >= low) & (bins < middle), up, np.where((bins >= middle) & (bins < high), down, 0.0)))
+    return np.array(rows)
+
+
+def sound_features(samples: np.ndarray) -> np.ndarray:
+    """The 13 MFCCs of every 10 ms (25 ms windows), as python_speech_features writes them: the model learned those."""
+    step, size, filters = SOUND_RATE // 100, SOUND_RATE // 40, 26
+    sound = np.append(samples[:1], samples[1:] - 0.97 * samples[:-1]).astype(np.float64)
+    count = 1 + int(np.ceil(max(0, len(sound) - size) / step))
+    sound = np.pad(sound, (0, max(0, (count - 1) * step + size - len(sound))))
+    tiny = np.finfo(float).eps
+    parts = []
+    for first in range(0, count, 3000):  # 30 s at a time
+        starts = np.arange(first, min(count, first + 3000)) * step
+        power = np.abs(np.fft.rfft(sound[starts[:, None] + np.arange(size)], 512)) ** 2 / 512
+        energy = power.sum(axis=1)
+        parts.append((np.log(np.maximum(power @ _mel_filters().T, tiny)), np.log(np.maximum(energy, tiny))))
+    bands, energy = (np.concatenate(part) for part in zip(*parts))
+    order = np.arange(13)
+    cosine = np.sqrt(2 / filters) * np.cos(np.pi * order[:, None] * (2 * np.arange(filters) + 1) / (2 * filters))
+    cosine[0] /= np.sqrt(2)
+    features = bands @ cosine.T * (1 + 11 * np.sin(np.pi * order / 22))
+    features[:, 0] = energy
+    return features.astype(np.float32)
+
+
+def _read_sound(input_path: Path) -> np.ndarray:
+    result = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-nostdin", "-i", str(input_path), "-vn", "-sn",
+            "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(SOUND_RATE), "-f", "s16le", "-",
+        ],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    return np.frombuffer(result.stdout[: len(result.stdout) // 2 * 2], dtype=np.int16)
+
+
+def _face_path(
+    samples: Sequence[Tuple[float, List[Tuple[float, float, float, float]]]],
+    shot: Shot, person: Dict[str, float], crop_w: int, scale: float,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Where one face is during its scene: times and (centre x, centre y, half side), without single jumps."""
+    times, boxes = [], []
+    for t, faces in samples:
+        if not shot[0] <= t < shot[1]:
+            continue
+        near = [face for face in faces if abs(face[0] + face[2] / 2 - person["cx"]) <= crop_w * 0.25]
+        if near:
+            x, y, w, h = min(
+                near, key=lambda f: abs(f[0] + f[2] / 2 - person["cx"]) + abs(f[1] + f[3] / 2 - person["cy"])
+            )
+            times.append(t)
+            boxes.append((x + w / 2, y + h / 2, max(w, h) / 2))
+    if not times:
+        times, boxes = [shot[0]], [(person["cx"], person["cy"], max(person["w"], person["h"]) / 2)]
+    path = np.array(boxes) * scale
+    steady = np.stack([np.median(path[max(0, i - 1):i + 2], axis=0) for i in range(len(path))])
+    return np.array(times), steady
+
+
+def talking_scores(
     input_path: Path, width: int, height: int, crop_w: int,
     face_samples: Sequence[Tuple[float, List[Tuple[float, float, float, float]]]],
     people: Dict[Shot, List[Dict[str, float]]],
 ) -> Tuple[Dict[Shot, np.ndarray], Dict[Shot, List[np.ndarray]]]:
-    """How much each face's mouth moves in each frame of its scene, {scene: (frames, faces)} with NaN when not
-    seen, and the colours of each person (hair, skin, clothes) to know them in another angle.
-
-    Each face is aligned with the frame before, so a turning head or a moving camera cancels out; the mouth's
-    change is then divided by the upper face's (see ``speaker_framing.lip_motion_scores``).
-    """
+    """How likely each face is to be talking in each picture of its scene, {scene: (pictures, faces)} (above 0 =
+    talking), and the colours of each person (hair, skin, clothes) to know them in another angle."""
+    sound = _read_sound(input_path)
+    if len(sound) < SOUND_RATE // 2:
+        return {}, {}
+    heard = sound_features(sound)
+    model = _model()
     proc_w = round_to_even(min(LIP_PROC_WIDTH, width))
     proc_h = round_to_even(max(2, int(round(proc_w * height / width))))
     scale = proc_w / float(width)
-    tracks = {
-        shot: [
-            [
-                (t, (x * scale, y * scale, w * scale, h * scale))
-                for t, faces in face_samples if shot[0] <= t < shot[1]
-                for x, y, w, h in faces if abs(x + w / 2 - person["cx"]) <= crop_w * 0.25
-            ]
-            for person in group
-        ]
-        for shot, group in people.items()
-    }
-    found: Dict[Shot, np.ndarray] = {
-        shot: np.full((max(1, int(np.ceil((shot[1] - shot[0]) * LIP_FPS)) + 1), len(group)), np.nan)
+    paths = {
+        shot: [_face_path(face_samples, shot, person, crop_w, scale) for person in group]
         for shot, group in people.items()
     }
     looks = {shot: [np.zeros(LOOK_BINS, dtype=np.float32) for _ in group] for shot, group in people.items()}
+    scores: Dict[Shot, List[np.ndarray]] = {shot: [] for shot in people}
+    pictures: List[np.ndarray] = []
+
+    def read(shot: Shot, first: int) -> None:
+        """Score the pictures kept so far; ``first`` is the number of the first one."""
+        faces = np.stack(pictures, axis=1).astype(np.float32)
+        count = faces.shape[1]
+        part = heard[first * SOUND_FRAMES:(first + count) * SOUND_FRAMES]
+        missing = count * SOUND_FRAMES - len(part)
+        if missing >= count * SOUND_FRAMES:
+            scores[shot].append(np.zeros((count, len(faces))))  # the sound ended before the picture
+            return
+        part = np.pad(part, ((0, missing), (0, 0)), "edge")
+        # One face at a time: twice as fast on the processor as all of them together.
+        found = [model.run(None, {"audio": part[None], "faces": face[None]})[0][0] for face in faces]
+        scores[shot].append(np.stack(found, axis=1))
+
     process = subprocess.Popen(
         [
             "ffmpeg", "-v", "error", "-nostdin", "-an", "-sn", "-i", str(input_path),
-            "-vf", f"fps={LIP_FPS:.3f},scale={proc_w}:{proc_h}",
+            "-vf", f"fps={FPS},scale={proc_w}:{proc_h}",
             "-pix_fmt", "yuv420p", "-f", "rawvideo", "-threads", "0", "-",
         ],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
-    before = None
-    index = 0
+    index, current = 0, None
     try:
         while True:
             raw = process.stdout.read(proc_w * proc_h * 3 // 2)
             if not raw or len(raw) < proc_w * proc_h * 3 // 2:
                 break
             planes = np.frombuffer(raw, dtype=np.uint8)
-            frame = planes[:proc_w * proc_h].reshape(proc_h, proc_w)
-            t = index / LIP_FPS
-            index += 1
-            # Both frames of the pair must be of this scene.
-            shot = next((s for s in people if s[0] + 1.5 / LIP_FPS <= t < s[1] - 0.05), None)
-            if before is not None and shot is not None:
-                row = found[shot][int((t - shot[0]) * LIP_FPS)]
-                for slot, track in enumerate(tracks[shot]):
-                    value = _mouth_change(before, frame, _nearest_face_box(track, t))
-                    if value is not None:
-                        row[slot] = value
-                if index % int(LIP_FPS) == 0:
+            t = index / FPS
+            shot = next((s for s in people if s[0] <= t < s[1]), None)
+            if pictures and (shot != current or len(pictures) == WINDOW_FRAMES):
+                read(current, index - len(pictures))
+                pictures.clear()
+            current = shot
+            if shot is not None:
+                frame = planes[:proc_w * proc_h].reshape(proc_h, proc_w)
+                pictures.append(np.stack([_face_picture(frame, times, path, t) for times, path in paths[shot]]))
+                if index % FPS == FPS // 2:
                     for look, person in zip(looks[shot], people[shot]):
                         look += _colours(planes, proc_w, proc_h, *(person[k] * scale for k in ("cx", "cy", "w", "h")))
-            before = frame
+            index += 1
+        if pictures:
+            read(current, index - len(pictures))
     finally:
         process.stdout.close()
         process.wait()
-    return found, {shot: [look / max(1.0, float(look.sum())) for look in group] for shot, group in looks.items()}
+    return (
+        {shot: np.concatenate(parts) for shot, parts in scores.items() if parts},
+        {shot: [look / max(1.0, float(look.sum())) for look in group] for shot, group in looks.items()},
+    )
+
+
+def _face_picture(frame: np.ndarray, times: np.ndarray, path: np.ndarray, t: float) -> np.ndarray:
+    x, y, half = (np.interp(t, times, path[:, i]) for i in range(3))
+    zoom = FACE_SIZE / (2 * max(half, 1.0))
+    place = np.float32([[zoom, 0, FACE_SIZE / 2 - x * zoom], [0, zoom, FACE_SIZE / 2 - y * zoom]])
+    return cv2.warpAffine(
+        frame, place, (FACE_SIZE, FACE_SIZE), borderMode=cv2.BORDER_CONSTANT, borderValue=110,
+    )
 
 
 def _colours(planes: np.ndarray, width: int, height: int, cx: float, cy: float, w: float, h: float) -> np.ndarray:
@@ -146,106 +242,18 @@ def _colours(planes: np.ndarray, width: int, height: int, cx: float, cy: float, 
     return cv2.calcHist([lab], [0, 1, 2], None, list(LOOK_BINS), [0, 256, 96, 160, 96, 160])
 
 
-def _mouth_change(before: np.ndarray, after: np.ndarray, box: Optional[Tuple[float, float, float, float]]) -> Optional[float]:
-    if box is None:
-        return None
-    x, y, w, h = box
-    x0, x1 = max(0, int(x)), min(after.shape[1], int(x + w))
-    y0, y1 = max(0, int(y)), min(after.shape[0], int(y + h))
-    if x1 - x0 < MIN_FACE_PIXELS or y1 - y0 < MIN_FACE_PIXELS:
-        return None
-    old, new = (picture[y0:y1, x0:x1].astype(np.float32) for picture in (before, after))
-    (dx, dy), _ = cv2.phaseCorrelate(old, new)
-    old = cv2.warpAffine(old, np.float32([[1, 0, dx], [0, 1, dy]]), (x1 - x0, y1 - y0), borderMode=cv2.BORDER_REPLICATE)
-    delta = np.abs(old - new)
-    fh, fw = delta.shape
-    mouth = delta[int(fh * 0.62):int(fh * 0.95), int(fw * 0.25):int(fw * 0.75)].mean()
-    upper = delta[int(fh * 0.15):int(fh * 0.5), int(fw * 0.15):int(fw * 0.85)].mean()
-    return float(mouth / (upper + 1.0))
-
-
-def smoothed(movement: np.ndarray) -> np.ndarray:
-    """The logarithm of each mouth's movement, averaged over the frames around; NaN where the face is not seen."""
-    half = max(1, int(round(LIP_SMOOTH_SECONDS * LIP_FPS / 2)))
-    kernel = np.ones(2 * half + 1)
-    seen = ~np.isnan(movement)
-    values = np.log(np.maximum(np.where(seen, movement, 1.0), 0.03))
-
-    def around(grid: np.ndarray) -> np.ndarray:
-        return np.stack([np.convolve(column, kernel)[half:half + len(column)] for column in grid.T], axis=1)
-
-    count = around(seen.astype(float))
-    return np.where(count > 0.5, around(values) / np.maximum(count, 1.0), np.nan)
-
-
-def same_place(a: Dict[str, float], b: Dict[str, float], crop_w: int) -> bool:
-    """The same seat in the same camera angle: same spot, same size."""
-    return (
-        abs(a["cx"] - b["cx"]) <= crop_w * 0.15
-        and abs(a["cy"] - b["cy"]) <= max(a["h"], b["h"]) * 0.6
-        and 0.75 <= a["w"] / max(1.0, b["w"]) <= 1.33
-    )
-
-
 def follow_talker(
     shots: Sequence[Shot],
-    people: Dict[Shot, List[Dict[str, float]]],
-    movement: Dict[Shot, np.ndarray],
+    scores: Dict[Shot, np.ndarray],
     looks: Dict[Shot, List[np.ndarray]],
-    crop_w: int,
     turns: Sequence[Dict[str, Any]] = (),
     labelled: bool = False,
 ) -> Dict[Shot, List[Tuple[float, float, int]]]:
-    """The best path through the faces: {scene: [(start, end, face)]}.
-
-    The path and each seat's quiet level are found together: who talks tells which moments count as quiet, and
-    the quiet level tells who talks.
-    """
-    seats: List[Dict[str, float]] = []
-    seat: Dict[Shot, List[int]] = {}
-    for shot, group in people.items():
-        seat[shot] = []
-        for person in group:
-            known = next((i for i, other in enumerate(seats) if same_place(other, person, crop_w)), None)
-            if known is None:
-                seats.append(person)
-                known = len(seats) - 1
-            seat[shot].append(known)
-
-    levels = {shot: smoothed(movement[shot]) for shot in people}
-    trust = {
-        shot: float(np.clip(np.median([p["w"] for p in group]) / (crop_w * CLEAR_FACE), SMALL_FACE_TRUST, 1.0))
-        for shot, group in people.items()
-    }
-    talking = float(np.log(TALKING_RATIO))
-    quiet = np.full(len(seats), float(np.log(QUIET_LEVEL)))
-    chosen: List[Tuple[Shot, int, int]] = []
-    for _ in range(6):
-        evidence = {
-            shot: np.clip(
-                np.nan_to_num(
-                    (level - quiet[seat[shot]] - talking / 2) * talking / MOVEMENT_SPREAD ** 2, nan=-1.0
-                ),
-                -EVIDENCE_LIMIT, EVIDENCE_LIMIT,
-            ) * trust[shot] / LIP_FPS
-            for shot, level in levels.items()
-        }
-        chosen = _best_path(shots, evidence, looks, turns, labelled)
-        total = np.full(len(seats), QUIET_LEVEL_SECONDS * LIP_FPS * float(np.log(QUIET_LEVEL)))
-        count = np.full(len(seats), QUIET_LEVEL_SECONDS * LIP_FPS)
-        for shot, frame, face in chosen:
-            for k, value in enumerate(levels[shot][frame]):
-                if not np.isnan(value):
-                    total[seat[shot][k]] += value - (talking if k == face else 0.0)
-                    count[seat[shot][k]] += 1
-        settled = np.allclose(total / count, quiet, atol=1e-3)
-        quiet = total / count
-        if settled:
-            break
-
+    """The best path through the faces: {scene: [(start, end, face)]}."""
+    evidence = {shot: np.clip(score, -EVIDENCE_LIMIT, EVIDENCE_LIMIT) / FPS for shot, score in scores.items()}
     found: Dict[Shot, List[Tuple[float, float, int]]] = {}
-    for shot, frame, face in chosen:
-        start = shot[0] + frame / LIP_FPS
+    for shot, frame, face in _best_path(shots, evidence, looks, turns, labelled):
+        start = shot[0] + frame / FPS
         parts = found.setdefault(shot, [])
         if parts and parts[-1][2] == face:
             continue
@@ -279,8 +287,8 @@ def _best_path(
             previous = None  # someone alone on screen: nothing to hold on to
             continue
         n = evidence[shot].shape[1]
-        frames = max(1, min(len(evidence[shot]), int(np.ceil((shot[1] - shot[0]) * LIP_FPS))))
-        edge = EDGE_SECONDS * LIP_FPS
+        frames = max(1, min(len(evidence[shot]), int(np.ceil((shot[1] - shot[0]) * FPS))))
+        edge = EDGE_SECONDS * FPS
         for frame in range(frames):
             gain = evidence[shot][frame]
             if score is None:
@@ -288,7 +296,7 @@ def _best_path(
             else:
                 moving = np.zeros((len(score), n))
                 if frame:
-                    cost = cost_at(shot[0] + frame / LIP_FPS) if edge <= frame <= frames - edge else np.inf
+                    cost = cost_at(shot[0] + frame / FPS) if edge <= frame <= frames - edge else np.inf
                     moving[~np.eye(n, dtype=bool)] = cost
                 elif previous is not None:
                     for i, old in enumerate(looks[previous]):
@@ -343,21 +351,19 @@ def talking_face_pieces(
         return {}
     samples = analysis["face_samples"]
     shots = scenes(scene_cuts, duration)
+    smallest = MIN_FACE_PIXELS * width / min(LIP_PROC_WIDTH, width)
     people: Dict[Shot, List[Dict[str, float]]] = {}
     for shot in shots:
         if shot[1] - shot[0] >= WIDE_SHOT_MIN_SECONDS:
             # Samples right on a cut may belong to either scene.
             group = cluster_face_positions(samples, [(shot[0] + 0.05, shot[1] - 0.05)], crop_w)
-            if len(group) >= 2:
+            # Faces too small to read: leave the scene to the caller's own framing.
+            if len(group) >= 2 and max(person["w"] for person in group) >= smallest:
                 people[shot] = group
     if not people:
         return {}
-    movement, looks = lip_movement(input_path, width, height, crop_w, samples, people)
-    # Faces too small to read: leave the scene to the caller's own framing.
-    people = {shot: group for shot, group in people.items() if not np.isnan(movement[shot]).all()}
-    path = follow_talker(
-        shots, people, movement, looks, crop_w, turns or (), labelled=bool(words),
-    )
+    scores, looks = talking_scores(input_path, width, height, crop_w, samples, people)
+    path = follow_talker(shots, scores, looks, turns or (), labelled=bool(words))
 
     max_x = float(max(0, width - crop_w))
     found: Dict[Shot, List[Piece]] = {}

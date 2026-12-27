@@ -1317,8 +1317,8 @@ def build_vertical_filter_plan(
     the frame: a clip with faceless shots, or whose face changes place from one
     scene to the next, is cropped scene by scene (``build_fill_pieces``). The whole picture over a blurred fill is its own
     format ("Fundo borrado"), never mixed into this one.
-    Scenes with two or more people show whoever is talking, by the lips
-    (``talking_face``), with or without speaker labels; when the lips cannot be read, diarized turns decide (see
+    Scenes with two or more people show whoever is talking, by the face and the voice
+    (``talking_face``), with or without speaker labels; when that cannot be read, diarized turns decide (see
     ``speaker_framing``), and else the dominant face is tracked.
     """
     crop_w, crop_h = compute_vertical_crop_dims(width, height)

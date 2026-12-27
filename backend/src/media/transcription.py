@@ -2,7 +2,9 @@
 
 from types import SimpleNamespace
 from typing import Any, Callable
+import importlib.util
 import io
+import os
 import threading
 from typing import Dict
 from typing import List
@@ -199,8 +201,167 @@ def _assemblyai_speech_models_value(speech_model: str) -> List[str]:
 _whisper_lock = threading.Lock()
 
 
+class FastWhisper:
+    """Whisper on CTranslate2 (faster-whisper, int8), answering like openai-whisper's model.
+
+    On the same CPU, "small" here takes as long as openai-whisper's "base" and less memory,
+    with about half the wrong words in Portuguese.
+    """
+
+    def __init__(self, model_name: str):
+        from faster_whisper import WhisperModel
+
+        logical = os.cpu_count() or 4
+        self._model = WhisperModel(
+            download_fast_whisper(model_name),
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=min(8, max(4, logical // 2)),
+        )
+
+    def transcribe(self, audio: Any, **options: Any) -> Dict[str, Any]:
+        if isinstance(audio, str):
+            # Our ffmpeg reads it: faster-whisper's own reader breaks on newer PyAV versions.
+            audio = _load_audio_part(Path(audio), 0.0, None)
+        # One guess per window: five take 1.5x as long for about 1% fewer wrong words.
+        options = {"beam_size": 1, **options}
+        found, info = self._model.transcribe(audio, **options)
+        on_progress = getattr(_whisper_progress, "callback", None)
+        segments = []
+        for segment in found:  # a generator: the work happens here
+            segments.append(self._as_dict(segment))
+            if on_progress and info.duration:
+                on_progress(min(1.0, float(segment.end) / info.duration))
+        try:
+            segments = self._fill_skipped(audio, segments, {**options, "language": info.language})
+        except Exception:
+            logger.warning("Could not look for skipped speech", exc_info=True)
+        if on_progress:
+            on_progress(1.0)
+        return {"segments": segments, "text": "".join(s["text"] for s in segments), "language": info.language}
+
+    @staticmethod
+    def _as_dict(segment: Any) -> Dict[str, Any]:
+        return {
+            "start": float(segment.start),
+            "end": float(segment.end),
+            "text": segment.text,
+            "no_speech_prob": float(segment.no_speech_prob),
+            "avg_logprob": float(segment.avg_logprob),
+            "words": [
+                {
+                    "word": word.word, "start": float(word.start), "end": float(word.end),
+                    "probability": float(word.probability),
+                }
+                for word in segment.words or []
+            ],
+        }
+
+    def _fill_skipped(self, audio: Any, segments: List[Dict[str, Any]], options: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Whisper now and then drops up to 30 s of clear speech, depending on where its
+        window falls. A hole with a voice in it is transcribed again, on its own."""
+        from faster_whisper.vad import get_speech_timestamps
+
+        length = len(audio) / WHISPER_SAMPLE_RATE
+        holes, heard = [], 0.0
+        for start, end in [(s["start"], s["end"]) for s in segments] + [(length, length)]:
+            if start - heard >= WHISPER_HOLE_SECONDS:
+                holes.append((heard, start))
+            heard = max(heard, end)
+        filled = []
+        for start, end in holes:
+            piece = audio[int(start * WHISPER_SAMPLE_RATE):int(end * WHISPER_SAMPLE_RATE)]
+            voice = sum(s["end"] - s["start"] for s in get_speech_timestamps(piece)) / WHISPER_SAMPLE_RATE
+            if voice < WHISPER_HOLE_VOICE_SECONDS:
+                continue
+            found = [_shift_segment(self._as_dict(s), start) for s in self._model.transcribe(piece, **options)[0]]
+            logger.info("Whisper skipped %.0f-%.0f s; read again: %d line(s)", start, end, len(found))
+            filled.extend(found)
+        return sorted(segments + filled, key=lambda s: s["start"]) if filled else segments
+
+
+def fast_whisper_available() -> bool:
+    return importlib.util.find_spec("faster_whisper") is not None
+
+
+def _uses_fast_whisper() -> bool:
+    return getattr(get_config(), "whisper_engine", "openai") == "faster" and fast_whisper_available()
+
+
+def whisper_needs_download(runtime_config: Any) -> bool:
+    """The first video on this PC's Whisper: its model is not here yet."""
+    return _uses_fast_whisper() and fast_whisper_folder(runtime_config.whisper_model) is None
+
+
+def fast_whisper_folder(model_name: str) -> Optional[str]:
+    """Where the model is on this PC; None when it still has to be downloaded."""
+    from faster_whisper.utils import download_model
+
+    try:
+        return download_model(model_name, local_files_only=True)
+    except Exception:
+        return None
+
+
+def download_fast_whisper(model_name: str, on_download: Optional[Callable[[float], None]] = None) -> str:
+    """The model's folder, downloading it the first time (about 480 MB for "small")."""
+    folder = fast_whisper_folder(model_name)
+    if folder:
+        return folder
+    import huggingface_hub
+    from faster_whisper.utils import _MODELS
+    from tqdm.auto import tqdm
+
+    done = {"bytes": 0, "total": 0}
+
+    class DownloadBar(tqdm):  # type: ignore[misc, valid-type]
+        """Adds up the files' bytes for the page, printing nothing."""
+
+        def __init__(self, *args: Any, **kwargs: Any):
+            kwargs.pop("name", None)
+            kwargs.update(disable=False, file=io.StringIO())
+            super().__init__(*args, **kwargs)
+            self._report()
+
+        def update(self, n: float = 1) -> Any:
+            result = super().update(n)
+            self._report()
+            return result
+
+        def _report(self) -> None:
+            # Only the big file counts: the others are a few kB, and one bar counts files.
+            total = self.total or 0
+            if self.unit != "B" or total < 50_000_000 or not on_download:
+                return
+            done["bytes"], done["total"] = max(done["bytes"], self.n), total
+            try:
+                on_download(min(1.0, done["bytes"] / total))
+            except Exception:
+                logger.debug("Download progress callback failed", exc_info=True)
+
+    logger.info("Downloading Whisper model: %s", model_name)
+    try:
+        return huggingface_hub.snapshot_download(
+            _MODELS.get(model_name, model_name),
+            allow_patterns=["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"],
+            tqdm_class=DownloadBar,
+        )
+    except Exception as exc:
+        logger.warning("Could not download Whisper %s: %s", model_name, exc)
+        raise RuntimeError(
+            "Não foi possível baixar o transcritor do Kortes. Confira a internet e clique em Retomar."
+        ) from exc
+
+
 def _get_whisper_model(model_name: str = "base"):
     """Load and cache a Whisper model by name."""
+    if _uses_fast_whisper():
+        with _whisper_lock:
+            key = f"faster:{model_name}"
+            if key not in _WHISPER_MODEL_CACHE:
+                logger.info("Loading Whisper model: %s (faster-whisper)", model_name)
+                _WHISPER_MODEL_CACHE[key] = FastWhisper(model_name)
+            return _WHISPER_MODEL_CACHE[key]
     if not _WHISPER_AVAILABLE:
         raise RuntimeError(
             "Whisper is not installed. Install it with: uv add openai-whisper"
@@ -220,8 +381,6 @@ _whisper_progress = threading.local()
 
 def _install_whisper_progress_bar() -> None:
     try:
-        import importlib
-
         # The module itself: ``whisper.transcribe`` is also the name of its function.
         whisper_transcribe = importlib.import_module("whisper.transcribe")
     except Exception:
@@ -294,6 +453,9 @@ WHISPER_PART_SECONDS = 10 * 60
 # A line ending this close to the end of a part may have been cut in half.
 WHISPER_PART_EDGE_SECONDS = 5.0
 WHISPER_SAMPLE_RATE = 16000
+# A stretch without lines this long, with this much voice in it, was skipped by Whisper.
+WHISPER_HOLE_SECONDS = 5.0
+WHISPER_HOLE_VOICE_SECONDS = 2.0
 
 
 def transcribes_on_this_pc(runtime_config: Any) -> bool:
@@ -356,13 +518,14 @@ def _whisper_transcribe(
         _whisper_progress.callback = None
 
 
-def _load_audio_part(audio_path: Path, start: float, seconds: float) -> Any:
-    """Mono 16 kHz samples of one stretch of the audio, as Whisper takes them."""
+def _load_audio_part(audio_path: Path, start: float, seconds: Optional[float]) -> Any:
+    """Mono 16 kHz samples of one stretch of the audio (None: to its end), as Whisper takes them."""
     import numpy as np
 
     process = subprocess.run(
         [
-            "ffmpeg", "-v", "error", "-nostdin", "-ss", f"{start:.3f}", "-t", f"{seconds:.3f}",
+            "ffmpeg", "-v", "error", "-nostdin", "-ss", f"{start:.3f}",
+            *(["-t", f"{seconds:.3f}"] if seconds is not None else []),
             "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", str(WHISPER_SAMPLE_RATE), "-",
         ],
         capture_output=True,

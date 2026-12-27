@@ -1,6 +1,6 @@
 // Builds the portable Python Kortes Desktop ships with into desktop/runtime/python:
 // a standalone CPython 3.12 (python-build-standalone, via uv) with the backend's
-// locked dependencies (uv.lock, CPU build of PyTorch) installed into it.
+// locked dependencies (uv.lock, with faster-whisper instead of PyTorch) installed into it.
 // Run: node scripts/build-python.mjs   (needs uv on PATH)
 
 import { execFileSync } from "node:child_process";
@@ -38,7 +38,9 @@ if (!fs.existsSync(path.join(target, "python.exe"))) {
 // 2. The exact versions the backend is tested with.
 uv([
   "export", "--project", backend, "--frozen", "--no-hashes", "--no-dev",
-  "--extra", "cpu", "--no-emit-project", "--output-file", requirements,
+  // Whisper runs on faster-whisper here: no openai-whisper, so no PyTorch (~480 MB less);
+  // "whisper" on PyPI is another program (Graphite), and its module would pass for OpenAI's.
+  "--extra", "desktop", "--prune", "openai-whisper", "--prune", "whisper", "--no-emit-project", "--output-file", requirements,
 ]);
 
 // 3. Installed into the portable interpreter itself (copies, no links to uv's cache).

@@ -21,7 +21,7 @@ for (const part of ["python/python.exe", "postgres/bin/pg_ctl.exe", "redis/redis
 }
 
 // Microsoft Visual C++ runtime, deployed app-locally (these DLLs are redistributable):
-// a freshly installed Windows does not have it, and Postgres, PyTorch, NumPy and
+// a freshly installed Windows does not have it, and Postgres, CTranslate2, NumPy and
 // OpenCV need it. Copied from the build machine's System32 next to the programs
 // that load them (Windows looks in the program's own folder first).
 const VC_RUNTIME = [

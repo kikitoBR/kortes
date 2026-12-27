@@ -211,7 +211,14 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
 - Desktop transcribes in Portuguese (`TRANSCRIPTION_LANGUAGE` defaults to `pt`; `auto` detects). Whisper runs one
   transcription at a time (`_whisper_lock`), without carrying text between windows, with a pt-BR punctuated prompt,
   and `drop_whisper_hallucinations` removes subtitle credits, unsure silence and looping lines.
-- Local Whisper reports its progress ("Gerando a transcrição... 42%"): a tqdm bar of ours inside `whisper.transcribe`
+- Whisper on the PC is faster-whisper `small`, int8 on the CPU (`WHISPER_ENGINE=faster`, set by `services.js`;
+  `transcription.FastWhisper` answers like openai-whisper's model). Measured on a debate against YouTube's captions:
+  19% different words vs 34% with openai-whisper `base`, at the same speed and 0.75 vs 1.2 GB. The package ships without
+  PyTorch (extra `desktop`, `--prune openai-whisper`), so the web/Docker keeps openai-whisper. The model (~480 MB) is
+  downloaded on the first use, with its percentage on the page (`VideoService.download_whisper`). Audio is always read
+  by our ffmpeg: faster-whisper's reader breaks on newer PyAV. Whisper sometimes drops up to 30 s of clear
+  speech; a hole of 5 s+ with a voice in it (VAD) is transcribed again on its own (`FastWhisper._fill_skipped`).
+- openai-whisper (web) reports its progress ("Gerando a transcrição... 42%"): a tqdm bar of ours inside `whisper.transcribe`
   hands the share done to the transcribing thread's callback (`media/transcription._install_whisper_progress_bar`).
 - Whisper holds the whole audio in memory (~4 GB for 2 h), so audio over 15 min is transcribed in 10-min parts
   (`_transcribe_in_parts`; a line touching the end of a part starts the next one). What is done stays in

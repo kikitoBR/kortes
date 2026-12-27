@@ -18,7 +18,7 @@ KortesSetup.exe  →  C:\Program Files\Kortes\            (substituído a cada a
                   →  %LOCALAPPDATA%\Kortes\              (do cliente; NUNCA tocado por atualizações)
                      ├─ postgres\                        banco (tarefas, clipes, licença criptografada)
                      ├─ media\                           vídeos baixados e clipes prontos
-                     ├─ models\                          modelo do Whisper (baixado no primeiro uso)
+                     ├─ models\                          modelo do Whisper (~480 MB, baixado no primeiro uso)
                      └─ logs\
 ```
 
@@ -61,5 +61,6 @@ atualizações só andam para frente.
 
 ## Placa de vídeo
 
-Com NVIDIA, a montagem usa o encoder da placa (NVENC) e o Whisper roda na GPU. O pacote
-para GPU é grande (~2 GB), então ele é baixado à parte, só nos PCs que têm a placa.
+O Whisper roda no processador (faster-whisper `small`, int8): não precisa de placa de vídeo nem do
+PyTorch. `KORTES_WHISPER_MODEL` troca o modelo (`large-v3-turbo` acerta um pouco mais, leva ~2,5x o tempo
+e usa 2 GB de memória).

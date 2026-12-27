@@ -38,6 +38,8 @@ class Config:
         self.ollama_api_key = self._get_runtime_setting("OLLAMA_API_KEY")
 
         self.whisper_model = os.getenv("WHISPER_MODEL") or os.getenv("WHISPER_MODEL_SIZE", "base")
+        # "openai" (openai-whisper) or "faster" (faster-whisper, int8 on the CPU: Kortes Desktop)
+        self.whisper_engine = os.getenv("WHISPER_ENGINE", "openai").strip().lower()
         self.transcription_provider = self._normalize_transcription_provider(
             os.getenv("TRANSCRIPTION_PROVIDER", "assemblyai")
         )

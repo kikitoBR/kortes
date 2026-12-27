@@ -51,6 +51,8 @@ from ..media.transcription import (
     transcribes_on_this_pc,
     update_transcript_cache,
     whisper_is_busy,
+    whisper_needs_download,
+    download_fast_whisper,
 )
 from ..media.voice_energy import energy_zscores, measure_voice_energy
 from ..media_storage import MediaStorage
@@ -246,6 +248,25 @@ class VideoService:
         )
         logger.info(f"Transcript generated: {len(transcript)} characters")
         return transcript
+
+    @staticmethod
+    async def download_whisper(model_name: str, progress_callback: Callable) -> None:
+        """The first transcription on this PC: get Whisper's model, saying how far it is."""
+        loop = asyncio.get_running_loop()
+        last = {"percent": 0}
+
+        def message(percent: int) -> str:
+            return f"Baixando o transcritor (só na primeira vez)... {percent}%"
+
+        def on_download(share: float) -> None:
+            percent = int(share * 100)
+            if percent > last["percent"]:
+                last["percent"] = percent
+                asyncio.run_coroutine_threadsafe(progress_callback(30, message(percent), "processing"), loop)
+
+        await progress_callback(30, message(0), "processing")
+        await run_in_thread(download_fast_whisper, model_name, on_download)
+        await progress_callback(30, "Gerando a transcrição...", "processing")
 
     @staticmethod
     async def analyze_transcript(
@@ -670,6 +691,8 @@ class VideoService:
                     await progress_callback(30 + int(share * 15), message, "processing")
 
                 if progress_callback and transcribes_on_this_pc(runtime_config):
+                    if await run_in_thread(whisper_needs_download, runtime_config):
+                        await VideoService.download_whisper(runtime_config.whisper_model, progress_callback)
                     if whisper_is_busy():
                         await progress_callback(
                             30, "Esperando a transcrição do outro vídeo terminar...", "processing"

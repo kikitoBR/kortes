@@ -239,9 +239,12 @@ class Services {
       BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
       APP_SETTINGS_ENCRYPTION_KEY: secrets.settingsKey,
       CORS_ORIGINS: this.url,
-      // openai-whisper keeps its models under XDG_CACHE_HOME/whisper.
+      // faster-whisper keeps its models under XDG_CACHE_HOME/huggingface (~480 MB for "small").
       XDG_CACHE_HOME: layout.modelsDir,
-      WHISPER_MODEL_SIZE: process.env.KORTES_WHISPER_MODEL || "base",
+      HF_HUB_DISABLE_TELEMETRY: "1",
+      HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
+      WHISPER_ENGINE: "faster",
+      WHISPER_MODEL_SIZE: process.env.KORTES_WHISPER_MODEL || "small",
       PYTHONUNBUFFERED: "1",
       PYTHONIOENCODING: "utf-8",
       // ffmpeg for the media work; deno for yt-dlp's YouTube JavaScript challenge.

@@ -229,3 +229,39 @@ def test_the_transcript_is_saved_like_any_other(site, tmp_path, monkeypatch):
     assert len(data["words"]) == 400 and data["words"][399]["start"] == 399000 and data["words"][0]["speaker"] == "1A"
     assert data["language_code"] == "pt"
     assert not list(tmp_path.glob("*.cloud_parts.json"))
+
+
+OUT_OF_CREDIT = RuntimeError("Your current account balance is negative. Please top up to continue using the API.")
+
+
+@pytest.mark.parametrize(("own_key", "own_error", "expected"), [
+    ("chave-do-cliente", None, ["own"]),
+    ("chave-do-cliente", OUT_OF_CREDIT, ["own", "kortes"]),
+    (None, None, ["kortes"]),
+])
+@pytest.mark.parametrize("live", [False, True])
+def test_the_customers_key_is_spent_before_the_kortes_accounts(tmp_path, monkeypatch, own_key, own_error, expected, live):
+    from src.workers import live as live_worker
+
+    config = SimpleNamespace(**{**vars(CONFIG), "assembly_ai_api_key": own_key}, fast_mode_transcript_model="universal-2")
+    used = []
+
+    def own(*args, **kwargs):
+        used.append("own")
+        if own_error:
+            raise own_error
+        return "texto"
+
+    def kortes(*args, **kwargs):
+        used.append("kortes")
+        return "texto"
+
+    monkeypatch.setattr(transcription, "get_config", lambda: config)
+    monkeypatch.setattr(live_worker, "get_config", lambda: config)
+    monkeypatch.setattr(transcription, "_get_transcript_with_assemblyai", own)
+    monkeypatch.setattr(transcription, "get_transcript_without_own_key", kortes)
+    if live:
+        live_worker.transcribe_live_audio(tmp_path / "piece.m4a")
+    else:
+        assert transcription.get_video_transcript(tmp_path / "video.mp4") == "texto"
+    assert used == expected

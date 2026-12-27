@@ -152,7 +152,8 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   each with its account e-mail) and answers lines, or an id to poll (`GET /api/v1/transcribe/{id}`). A part no account
   takes is done by local Whisper, and the PC does not ask again for 5 min. Done parts stay in `<stem>.cloud_parts.json`.
   Limits per customer in `speech_settings` (3 h/day free, 12 h Pro). Order in the app: the customer's own AssemblyAI
-  key, the site, Whisper. "Transcrever só neste computador" (`KORTES_LOCAL_TRANSCRIPTION`) keeps the audio on the PC.
+  key, the site, Whisper. The card recommends the customer's own key (the 3 steps are open) but never requires it.
+  "Transcrever só neste computador" (`KORTES_LOCAL_TRANSCRIPTION`) keeps the audio on the PC.
   An AssemblyAI account gets at most its `parallel_limit` parts at once (5 free, 200+ paid); once the app has the text,
   `DELETE /api/v1/transcribe/{id}` deletes it there. Every failure goes to **Painel → Problemas** (`site/src/lib/problems.ts`,
   table `problems`, one card per cause): APIs, site errors (`errorResponse`, `instrumentation.ts`), mail, payments, the

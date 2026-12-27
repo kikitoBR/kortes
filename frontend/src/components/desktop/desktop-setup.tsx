@@ -286,35 +286,20 @@ function TranscriptionCard({ state, onChange }: { state: DesktopSetupState; onCh
             <span className="font-medium">AssemblyAI conectada</span>
           </div>
           <p className="text-sm text-muted-foreground">
-            O Kortes usa a sua chave primeiro. Se ela falhar ou os créditos acabarem, ele continua sem ela, sem parar o vídeo.
+            O Kortes usa a sua chave primeiro. Se os créditos dela acabarem ou ela falhar,{" "}
+            {local ? "a transcrição continua neste computador" : "ele continua com a transcrição do Kortes"}, sem parar o vídeo.
           </p>
           <Button variant="outline" size="sm" disabled={removing} onClick={() => void remove()}>
             {removing ? "Removendo…" : "Remover minha chave"}
           </Button>
         </div>
       ) : (
-        <div className="space-y-4">
-          <div className="flex items-start gap-2 text-sm">
-            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600">
-              <Check className="size-3.5" />
-            </span>
-            <p className="text-muted-foreground">
-              <strong className="text-foreground">Já incluída, sem conectar nada.</strong>{" "}
-              {local
-                ? "O áudio não sai deste computador: a transcrição é feita aqui, e demora mais."
-                : state.included_transcription
-                  ? "O áudio vai para o servidor do Kortes, que devolve o texto. É mais rápido e deixa o seu computador livre."
-                  : "Agora a transcrição está sendo feita neste computador."}
-            </p>
-          </div>
-          <label className="flex cursor-pointer items-center gap-2 text-sm">
-            <input type="checkbox" className="size-4 accent-brand" checked={local} disabled={switching} onChange={(event) => void keepLocal(event.target.checked)} />
-            Transcrever só neste computador
-          </label>
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
-          <details className="text-sm">
-            <summary className="cursor-pointer text-muted-foreground">Usar a minha própria chave da AssemblyAI</summary>
-            <div className="mt-4 space-y-4">
+        <div className="space-y-5">
+          <p className="text-sm text-muted-foreground">
+            <strong className="text-foreground">Recomendado:</strong> conecte a sua chave da{" "}
+            <strong className="text-foreground">AssemblyAI</strong>. A transcrição fica rápida e precisa, sem depender do
+            limite diário do Kortes.
+          </p>
           <ol className="space-y-3 text-sm">
             <Step number={1}>
               Crie sua conta na AssemblyAI.{" "}
@@ -330,9 +315,27 @@ function TranscriptionCard({ state, onChange }: { state: DesktopSetupState; onCh
             </Step>
             <Step number={3}>Cole a chave aqui. O Kortes confere na hora se ela funciona.</Step>
           </ol>
-          <KeyForm placeholder="Chave da AssemblyAI" buttonLabel="Salvar" onSubmit={save} />
+          <KeyForm placeholder="Chave da AssemblyAI (opcional)" buttonLabel="Salvar" onSubmit={save} />
+          <div className="space-y-3 rounded-xl bg-muted/50 p-4 text-sm">
+            <div className="flex items-start gap-2">
+              <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600">
+                <Check className="size-3.5" />
+              </span>
+              <p className="text-muted-foreground">
+                <strong className="text-foreground">Sem chave? Pode usar assim mesmo.</strong>{" "}
+                {local
+                  ? "O áudio não sai deste computador: a transcrição é feita aqui, e demora mais."
+                  : state.included_transcription
+                    ? "O Kortes transcreve para você: o áudio vai para o nosso servidor, que devolve o texto."
+                    : "Agora a transcrição está sendo feita neste computador."}
+              </p>
             </div>
-          </details>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input type="checkbox" className="size-4 accent-brand" checked={local} disabled={switching} onChange={(event) => void keepLocal(event.target.checked)} />
+              Transcrever só neste computador
+            </label>
+            {error ? <p className="text-destructive">{error}</p> : null}
+          </div>
         </div>
       )}
     </Card>

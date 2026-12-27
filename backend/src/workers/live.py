@@ -151,7 +151,7 @@ class ProductionLiveHooks:
         return info
 
     async def clip_started(self, index: int, segment: Dict[str, Any]) -> None:
-        await self.show.start_clip(index, 0, segment, self.options.output_format)
+        await self.show.start_clip(index, 0, segment, self.options.output_format, timing_path(self.task_id))
 
     async def show_queue(self, items: List[Dict[str, Any]]) -> None:
         await self.show.set_queue(items)

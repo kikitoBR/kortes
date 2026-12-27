@@ -606,7 +606,7 @@ async def test_each_clip_announces_its_assembly_for_the_show():
         task_id="task-1", url="https://www.youtube.com/watch?v=demo", source_type="youtube",
         output_format="vertical_cam_float", show_reporter=show,
     )
-    index, total, segment, layout = show.start_clip.await_args.args
+    index, total, segment, layout, _source = show.start_clip.await_args.args
     assert (index, total, segment["hook_title"], layout) == (0, 1, "Que susto", "vertical_cam_float")
     # The render gets the reporter, so the page sees the real cut being made.
     assert service.video_service.create_single_clip.await_args.kwargs["show"] is show

@@ -1,6 +1,7 @@
 """Reframing helpers for the video pipeline."""
 
 from typing import Any
+from typing import Callable
 from typing import Dict
 from typing import List
 from typing import Optional
@@ -42,6 +43,7 @@ from .ffmpeg import (
     output_fps_for,
     round_to_even,
     run_ffmpeg_command,
+    run_ffmpeg_with_progress,
     subtitles_filter_fragment,
 )
 
@@ -1387,6 +1389,8 @@ def kenburns_zoom_fragment(duration: float, fps: int = OUTPUT_FPS) -> Optional[s
 # A cut changes the tiny picture by at least this much (0-255), and this many times more than the frames around it.
 SCENE_CUT_MIN_JUMP = 10.0
 SCENE_CUT_RATIO = 4.0
+# A scene this short with no face found keeps the crop of the one before.
+SHORT_SCENE_SECONDS = 1.0
 
 
 def exact_scene_cuts(input_path: Path) -> List[float]:
@@ -1433,16 +1437,22 @@ def build_fill_pieces(
     """Where the full-height crop sits, scene by scene: linear pieces (start, end, x0, x1).
 
     A scene with a face follows it; one with only a small figure (a person far away) stays on it; one with
-    nobody stays in the middle. The crop only jumps where the picture itself cuts.
+    nobody stays in the middle, or where the crop already was when it is a short one (too few samples to
+    tell, and a flash also looks like a cut). The crop only jumps where the picture itself cuts.
     """
     max_x = max(0, width - crop_w)
     edges = [0.0, *(c for c in sorted(scene_cuts) if 0.1 < c < duration - 0.1), duration]
+    usual_area = float(np.median([a for _, c, a in track if c is not None] or [0.0]))
     pieces: List[Tuple[float, float, float, float]] = []
     for start, end in zip(edges, edges[1:]):
         # Samples right on a cut may belong to either scene.
         first, last = start + (0.05 if start > 0 else 0.0), end - (0.05 if end < duration else 0.0)
         shot = [entry for entry in track if first <= entry[0] < last]
         faces = [(t, c if c is not None and a >= FACE_PRESENCE_MIN_AREA else None, a) for t, c, a in shot]
+        if pieces and end - start < SHORT_SCENE_SECONDS and sum(c is not None for _, c, _ in faces) == 1:
+            # Seen only once: something on the wall, unless it is as big as the clip's faces.
+            faces = [(t, c if a >= usual_area else None, a) for t, c, a in faces]
+            shot = faces
         centres = [c for _, c, _ in faces if c is not None]
         # Leaves and textures give a stray "face" here and there: only a repeated one counts.
         if len(centres) >= max(min(2, len(shot)), FACE_PRESENCE_RATE * len(shot)) and centres:
@@ -1458,6 +1468,9 @@ def build_fill_pieces(
             steady = len(centres) >= max(3, FACE_PRESENCE_RATE * len(shot))
             if not steady or float(np.percentile(centres, 80) - np.percentile(centres, 20)) > crop_w * 0.4:
                 centres = []
+        if not centres and pieces and end - start < SHORT_SCENE_SECONDS:
+            pieces.append((start, end, pieces[-1][3], pieces[-1][3]))
+            continue
         centre = float(np.median(centres)) if centres else width / 2.0
         x = float(clamp_even(int(centre - crop_w / 2.0), 0, max_x))
         pieces.append((start, end, x, x))
@@ -1507,8 +1520,8 @@ def build_vertical_filter_plan(
     """Build the 9:16 reframing filter for the default vertical mode.
 
     Returns (filter, mode): mode 'vf' is a crop chain. The picture always fills
-    the frame: a clip with faceless shots is cropped scene by scene
-    (``build_fill_pieces``). The whole picture over a blurred fill is its own
+    the frame: a clip with faceless shots, or whose face changes place from one
+    scene to the next, is cropped scene by scene (``build_fill_pieces``). The whole picture over a blurred fill is its own
     format ("Fundo borrado"), never mixed into this one.
     With diarized speaker turns, multi-person wide shots cut to whoever is
     talking (see ``speaker_framing``); otherwise the dominant face is tracked.
@@ -1561,7 +1574,12 @@ def build_vertical_filter_plan(
         )
         if speaker_chain:
             return (speaker_chain, "vf")
-    if not fit_intervals:
+    if fit_intervals or moving:
+        try:
+            scene_cuts = exact_scene_cuts(input_path)
+        except Exception as exc:
+            logger.warning("Exact scene cuts failed (%s); using the coarse ones", exc)
+    if not fit_intervals and not (moving and any(0.1 < cut < duration - 0.1 for cut in scene_cuts)):
         # Static, all-face clip: add the slow Ken Burns punch-in. (The moving
         # tracked crop keeps the plain chain — it already has motion.)
         if not moving:
@@ -1572,15 +1590,46 @@ def build_vertical_filter_plan(
 
     from .speaker_framing import build_crop_x_expression
 
-    try:
-        scene_cuts = exact_scene_cuts(input_path)
-    except Exception as exc:
-        logger.warning("Exact scene cuts failed (%s); using the coarse ones", exc)
     pieces = build_fill_pieces(track, scene_cuts, duration, width, crop_w)
     logger.info(
         "Scene-by-scene vertical crop: %d scene(s), %d shot(s) without a face", len(scene_cuts) + 1, len(fit_intervals)
     )
     return (f"crop={crop_w}:{crop_h}:x='{build_crop_x_expression(pieces)}':y=0,{VERTICAL_SCALE_CHAIN}", "vf")
+
+
+_CROP_RE = re.compile(r"^crop=(\d+):(\d+):(?:x='([^']+)':y=0|(\d+):(\d+))")
+_TIME_RE = re.compile(r"(?:lt|gte)\(t\\,([\d.]+)\)")
+
+
+def crop_framing(video_filter: str, width: int, height: int, duration: float) -> Optional[Dict[str, Any]]:
+    """The crop a filter chain opens with, as fractions of the frame: {"w", "h", "y", "pieces"}.
+
+    Read from the very expression ffmpeg gets, so what the page shows is what is rendered. Its x is
+    linear between the times it names: "pieces" are [start, end, x at start, x at end].
+    """
+    match = _CROP_RE.match(video_filter)
+    if not match or width <= 0 or height <= 0 or duration <= 0:
+        return None
+    crop_w, crop_h, expression, fixed_x, fixed_y = match.groups()
+    if expression is None:
+        pieces = [(0.0, duration, float(fixed_x), float(fixed_x))]
+    else:
+        code = compile(expression.replace("\\,", ",").replace("if(", "pick("), "<crop>", "eval")
+        functions = {
+            "__builtins__": {}, "trunc": int, "isnan": lambda value: 0, "lt": lambda a, b: int(a < b), "gte": lambda a, b: int(a >= b),
+            "pick": lambda test, yes, no: yes if test else no,
+        }
+        times = sorted({0.0, duration, *(t for t in map(float, _TIME_RE.findall(expression)) if 0 < t < duration)})
+        pieces = [
+            (a, b, float(eval(code, functions, {"t": a})), float(eval(code, functions, {"t": max(a, b - 1e-4)})))
+            for a, b in zip(times, times[1:])
+        ]
+    return {
+        "w": round(int(crop_w) / width, 4),
+        "h": round(int(crop_h) / height, 4),
+        "y": round(int(fixed_y or 0) / height, 4),
+        "pieces": [[round(a, 3), round(b, 3), round(x0 / width, 4), round(x1 / width, 4)] for a, b, x0, x1 in pieces],
+    }
 
 
 def render_reframed_clip_ffmpeg(
@@ -1594,6 +1643,8 @@ def render_reframed_clip_ffmpeg(
     webcam_region: Optional[Dict[str, float]] = None,
     gameplay_regions: Optional[Dict[str, Dict[str, int]]] = None,
     gameplay_checked: bool = False,
+    on_framing: Optional[Callable[[Optional[Dict[str, Any]]], None]] = None,
+    on_progress: Optional[Callable[[float], None]] = None,
 ) -> Tuple[bool, int, int]:
     """Render the final framed clip and (optionally) burn subtitles in one pass.
 
@@ -1603,6 +1654,9 @@ def render_reframed_clip_ffmpeg(
     Collapsing reframing + subtitle burn into a single encode avoids a whole
     generation of re-encode loss. The pass uses the high-quality profile, CFR
     output and loudness-normalised audio.
+
+    ``on_framing`` gets the crop right before the encode (``crop_framing``, {"split": boxes} for a
+    split screen, None for the other layouts); ``on_progress`` the share encoded (0-1).
     """
     width, height = ffprobe_video_size(input_path)
     has_audio = ffprobe_has_audio(input_path)
@@ -1617,6 +1671,22 @@ def render_reframed_clip_ffmpeg(
         has_audio, loudnorm_filter=loudnorm_filter_for(input_path) if has_audio else None
     )
 
+    def encode(command: List[str], framing: Optional[Dict[str, Any]] = None) -> subprocess.CompletedProcess:
+        if on_framing:
+            on_framing(framing)
+        if on_progress:
+            return run_ffmpeg_with_progress(command, ffprobe_duration(input_path), on_progress)
+        return run_ffmpeg_command(command)
+
+    def framing_of(video_filter: str) -> Optional[Dict[str, Any]]:
+        if not on_framing:
+            return None
+        try:
+            return crop_framing(video_filter, width, height, ffprobe_duration(input_path))
+        except Exception as exc:  # only the page's show depends on it
+            logger.debug("Crop path not readable: %s", exc)
+            return None
+
     if output_format == "original":
         out_w, out_h = round_to_even(width), round_to_even(height)
         if not subs:
@@ -1628,7 +1698,7 @@ def render_reframed_clip_ffmpeg(
                 "ffmpeg", "-y", "-i", str(input_path), "-map", "0:v:0", "-map", "0:a:0",
                 "-c:v", "copy", *audio_args, "-movflags", "+faststart", str(output_path),
             ]
-            return run_ffmpeg_command(command).returncode == 0, out_w, out_h
+            return encode(command).returncode == 0, out_w, out_h
         command = [
             "ffmpeg", "-y", "-i", str(input_path),
             "-vf", f"{subs},setsar=1",
@@ -1637,7 +1707,7 @@ def render_reframed_clip_ffmpeg(
             "-movflags", "+faststart",
             str(output_path),
         ]
-        return run_ffmpeg_command(command).returncode == 0, out_w, out_h
+        return encode(command).returncode == 0, out_w, out_h
 
     if output_format == "vertical_blur":
         command = [
@@ -1649,7 +1719,7 @@ def render_reframed_clip_ffmpeg(
             "-movflags", "+faststart",
             str(output_path),
         ]
-        if run_ffmpeg_command(command).returncode == 0:
+        if encode(command).returncode == 0:
             return True, 1080, 1920
         logger.warning("Blurred-background render failed; using default vertical framing")
 
@@ -1672,7 +1742,7 @@ def render_reframed_clip_ffmpeg(
                 "-movflags", "+faststart",
                 str(output_path),
             ]
-            if run_ffmpeg_command(command).returncode == 0:
+            if encode(command).returncode == 0:
                 return True, 1080, 1920
             # A broken layout must not cost the clip: render it framed normally.
             logger.warning("Gameplay layout render failed; using default vertical framing")
@@ -1694,7 +1764,7 @@ def render_reframed_clip_ffmpeg(
                 "-movflags", "+faststart",
                 str(output_path),
             ]
-            return run_ffmpeg_command(command).returncode == 0, 1080, 1920
+            return encode(command, framing_of(speaker_chain)).returncode == 0, 1080, 1920
 
     # Raw-motion panning only helps when several people take turns; with a
     # single voice it chases whoever moves (an interviewer handling the mic),
@@ -1727,7 +1797,12 @@ def render_reframed_clip_ffmpeg(
             "-movflags", "+faststart",
             str(output_path),
         ]
-        return run_ffmpeg_command(command).returncode == 0, 1080, 1920
+        boxes = [
+            {"x": round(r["tile_x"] / width, 4), "y": round(r["tile_y"] / height, 4),
+             "w": round(r["tile_w"] / width, 4), "h": round(r["tile_h"] / height, 4)}
+            for r in (left, right)
+        ]
+        return encode(command, {"split": boxes}).returncode == 0, 1080, 1920
 
     if plan and plan["mode"] == "pan":
         video_filter = (
@@ -1744,7 +1819,7 @@ def render_reframed_clip_ffmpeg(
             "-movflags", "+faststart",
             str(output_path),
         ]
-        return run_ffmpeg_command(command).returncode == 0, 1080, 1920
+        return encode(command, framing_of(video_filter)).returncode == 0, 1080, 1920
 
     # Default "vertical": the crop follows the face and always fills the frame.
     video_filter, _ = build_vertical_filter_plan(
@@ -1761,4 +1836,4 @@ def render_reframed_clip_ffmpeg(
         "-movflags", "+faststart",
         str(output_path),
     ]
-    return run_ffmpeg_command(command).returncode == 0, 1080, 1920
+    return encode(command, framing_of(video_filter)).returncode == 0, 1080, 1920

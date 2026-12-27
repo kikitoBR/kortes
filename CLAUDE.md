@@ -470,7 +470,7 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   defaults and `title_style` in the task metadata. Covers (`media/covers.py`) take the same style plus a font
   (`COVER_FONTS`) and a picture look (`COVER_LOOKS`).
 - Static talking-head crops get a slow ~5% Ken Burns punch-in (`kenburns_zoom_fragment`); tracked pans and split screens keep their own motion
-- "Auto 9:16" (`vertical`) always fills the frame. A clip with shots without a face is cropped scene by scene
+- "Auto 9:16" (`vertical`) always fills the frame. A clip with shots without a face, or whose face moves between scenes, is cropped scene by scene
   (`reframing.build_fill_pieces`): on the face, else on a small steady figure, else the middle, and it only jumps on the
   exact frame of a scene cut (`exact_scene_cuts`). The whole picture over a blur is only `vertical_blur`, never mixed in.
 - Webcam layouts (`WEBCAM_OUTPUT_FORMATS`): `vertical_gameplay` (webcam top), `vertical_gameplay_bottom` (game top),
@@ -486,19 +486,23 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   ("Refazendo o clipe 3 de 10…"); at the end the task gets its previous status back. A clip that fails keeps its
   old version. Deleting a task waits at most 5 s for its row lock, then answers 409.
 - "Ajustar com IA": `POST /tasks/{id}/clips/{clip_id}/adjust` `{"instructions": "começa 3 s antes"}` → `ai.adjust_clip` returns new bounds/title/teaser (validated in `clip_review.apply_adjustment`, 15 s-3 min) and the clip is rendered again from the source (`ClipEditingMixin.adjust_clip_with_text`)
-- Assembly show ("Bastidores", `components/app/assembly-show.tsx`): the clip really being made, like an editor. The
-  render reports each stage through `ShowReporter` (`src/show.py`; Redis `show:{task}` + SSE `show`, read on page
-  load from `GET /tasks/{id}/show`): `momento` → `revisao` (the review's `{score, changes, notes}`) → `cortes` (ranges, teaser count, timed words, `words_per_line` from the
-  caption template) → `trecho` (section download) → `enquadramento` (a 480p silent preview of the real cut and a
+- Assembly show ("Bastidores", `components/app/assembly-show.tsx`): the clip really being made. The render reports each
+  stage through `ShowReporter` (`src/show.py`; Redis `show:{task}` + SSE `show`, read on page load from
+  `GET /tasks/{id}/show`): `momento` (the words around its start and end, the voice level per second) → `revisao` (the
+  review's `{score, changes, notes, start_time, end_time}`) → `cortes` (ranges, teaser count, timed words, voice, caption
+  and title look) → `trecho` (section download) → `enquadramento` (a 480p silent preview of the real cut and a
   filmstrip, served by `GET /tasks/{id}/show/{clip_key}/{preview.mp4|strip.jpg}`, plus the webcam/game regions) →
-  `render` → `pronto` (the saved clip), with the task's queue of
-  moments. The page draws the preview in a phone with the layout, title and captions, a timeline (title, filmstrip +
-  source pieces, caption lines) that follows the playhead, and a source monitor with the crops. A crew of agents
-  (`assembly-crew.ts`: Diretor, Legendista, Câmera, Montador, Revisor) builds it on an overlay canvas as each step
-  arrives: cursors drag the pieces onto the video track, type the title and drop the caption lines, crop the
-  webcam/game on the source and fly each crop into its slot on the phone; each agent's card says what it is doing. New
-  ranges for the same clip (versioned preview URL) play the build again. The preview `<video>` must stay laid out
-  (Chrome never autoplays a `display:none` video). Files live in `TEMP_DIR/show/<task>` until the next clip/task end.
+  `render` (`framing`: the crop read from the very ffmpeg expression, `reframing.crop_framing`; `render`: share done,
+  from `run_ffmpeg_with_progress`) → `pronto` (the saved clip), with the task's queue of moments.
+  `assembly-crew.ts` has the logic (pure, tested): `pace` walks the steps one at a time with a minimum time each
+  (`DWELL`) and keeps the finished clip on screen before the next one; `headline`/`crewStatus` write the texts;
+  `momentText` picks the excerpt (orange = the pick, blue = what the Revisor added). `assembly-canvas.ts` draws the stage
+  (the film with the crop lit, the beam, the phone with layout, title and captions) and the timeline (whole clip, click or
+  drag to seek). Assistir/Baixar and the queue covers use the task's saved clips. The preview `<video>` must stay laid
+  out (Chrome never autoplays a `display:none` video). Files live in `TEMP_DIR/show/<task>` until the next clip/task end.
+- **Clip end:** `extend_keep_ranges_to_sentence_boundary` looks up to 6 s ahead for the close of the sentence, else stops
+  at a comma, a breath or a whole word; the padding never reaches the next word. Ranges handed to `create_optimized_clip`
+  are final (it does not extend them again), so the saved record matches the file.
 - Editor preparation (`prepare_editor`) re-renders each clip's source minutes once (`clean.mp4`, the export master) plus
   thumbnails, waveform and the gameplay framing. Opening a clip also prepares the next `EDITOR_PREFETCH_CLIPS`
   (default 2) in list order, one job at a time (`prefetch_next_clip`); opening an already prepared clip moves the

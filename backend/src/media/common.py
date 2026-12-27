@@ -101,7 +101,8 @@ def normalize_webcam_region(value: Any) -> Optional[Dict[str, float]]:
 
 EMOJI_FONT_NAME = "Noto Color Emoji"
 
-CLIP_END_SENTENCE_EXTENSION_SECONDS = 3.0
+# How far past the chosen end the close of the sentence is looked for.
+CLIP_END_SENTENCE_EXTENSION_SECONDS = 6.0
 
 CLIP_END_PADDING_SECONDS = 0.35
 

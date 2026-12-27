@@ -39,6 +39,7 @@ from ..video_utils import (
     get_transcript_text_in_range,
 )
 from ..media.timeline import extend_keep_ranges_to_min_duration
+from ..media.title_styles import normalize_title_style
 from ..clip_source_map import (
     normalize_source_ranges,
     save_clip_source_ranges,
@@ -58,7 +59,7 @@ from ..media.voice_energy import energy_zscores, measure_voice_energy
 from ..media_storage import MediaStorage
 from ..youtube_sections import download_youtube_audio
 
-from ..show import caption_words_per_line, teaser_count
+from ..show import caption_look, caption_words_per_line, clip_voice, teaser_count
 
 if TYPE_CHECKING:
     from .clip_source import ClipSource
@@ -447,7 +448,8 @@ class VideoService:
 
             if show is not None:
                 # The page's show: the real cuts and every word on the clip's timeline.
-                timed = get_words_for_keep_ranges(load_cached_transcript_data(video_path) or {}, keep_ranges)
+                transcript = load_cached_transcript_data(video_path) or {}
+                timed = get_words_for_keep_ranges(transcript, keep_ranges)
                 await show.clip(
                     stage="cortes",
                     ranges=[[round(a, 2), round(b, 2)] for a, b in keep_ranges],
@@ -459,6 +461,9 @@ class VideoService:
                     ],
                     title=segment.get("hook_title") if title_overlay else None,
                     words_per_line=caption_words_per_line(caption_template),
+                    caption_look=caption_look(caption_template, font_family, font_color, font_size) if add_subtitles else None,
+                    title_style=normalize_title_style(title_style),
+                    voice=clip_voice(transcript.get("voice_energy_db"), keep_ranges),
                 )
             if clip_source is not None:
                 bounds = source_range_bounds(keep_ranges)

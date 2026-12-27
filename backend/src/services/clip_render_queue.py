@@ -226,7 +226,7 @@ class QueuedClipRenderMixin:
         try:
             if show is not None:
                 await show_status("montando")
-                await show.start_clip(index, total, segment, settings["output_format"])
+                await show.start_clip(index, total, segment, settings["output_format"], video_path)
             review_note = None
             if self.config.clip_review_enabled:
                 await update_progress(f"Revisando o clipe {index + 1} de {total}...")

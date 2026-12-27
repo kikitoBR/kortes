@@ -5,7 +5,7 @@ from typing import Callable
 
 from .media.common import WEBCAM_OUTPUT_FORMATS
 from .media.reframing import detect_gameplay_plan
-from .show import make_preview_assets
+from .show import SHOW_PROGRESS_SECONDS, make_preview_assets
 from .media.common import (
     Any,
     Dict,
@@ -293,14 +293,15 @@ def create_optimized_clip(
             ]
         if extend_to_sentence:
             if not keep_ranges:
-                # Only raw bounds are snapped; supplied ranges may carry
-                # cleanup cuts or manual trims that must not be undone.
+                # Only raw bounds are snapped. Supplied ranges are final: whoever built them
+                # already closed the sentence, and saves these very ranges with the clip (text,
+                # duration, editor), so the picture must not go past them.
                 effective_keep_ranges = snap_keep_ranges_to_sentence_start(
                     video_path, effective_keep_ranges,
                 )
-            effective_keep_ranges = extend_keep_ranges_to_sentence_boundary(
-                video_path, effective_keep_ranges,
-            )
+                effective_keep_ranges = extend_keep_ranges_to_sentence_boundary(
+                    video_path, effective_keep_ranges,
+                )
         duration = sum(end - start for start, end in effective_keep_ranges)
         if duration <= 0:
             logger.error(f"Invalid clip duration: {duration:.1f}s")
@@ -457,8 +458,18 @@ def create_optimized_clip(
                 except Exception as exc:
                     logger.warning("Speaker turn extraction failed: %s", exc)
 
-            if show_hook:
-                show_hook(stage="render")
+            def on_framing(framing: Optional[Dict[str, Any]]) -> None:
+                # The crop the encode is about to make (it follows the face), for the page's show.
+                # With one, the clip is framed normally: a webcam layout that found nothing drops its regions.
+                show_hook(stage="render", render=0.0, framing=framing, **({"regions": None} if framing else {}))
+
+            published = [time.monotonic()]
+
+            def on_progress(share: float) -> None:
+                if time.monotonic() - published[0] >= SHOW_PROGRESS_SECONDS:
+                    published[0] = time.monotonic()
+                    show_hook(render=round(share, 3))
+
             framed_ok, _, _ = render_reframed_clip_ffmpeg(
                 source_clip_path,
                 final_clip_path,
@@ -470,6 +481,8 @@ def create_optimized_clip(
                 webcam_region=webcam_region,
                 gameplay_regions=gameplay_regions,
                 gameplay_checked=gameplay_checked,
+                on_framing=on_framing if show_hook else None,
+                on_progress=on_progress if show_hook else None,
             )
             if preview_thread:
                 preview_thread.join(timeout=120)  # it reads the cut before cleanup

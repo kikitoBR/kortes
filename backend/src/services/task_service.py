@@ -303,6 +303,8 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
             await show.clip(review={
                 "score": review.score,
                 "changes": outcome[1] if outcome else [],
+                "start_time": (outcome[0] if outcome else segment).get("start_time"),
+                "end_time": (outcome[0] if outcome else segment).get("end_time"),
                 "notes": (review.notes or "")[:200],
             })
         if not outcome:
@@ -729,7 +731,7 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
                 ) if total_clips > 0 else 95
                 if show is not None:
                     await show_status(i, "montando")
-                    await show.start_clip(i, total_clips, segment, output_format)
+                    await show.start_clip(i, total_clips, segment, output_format, video_path)
                 # The review reads only the transcript around the moment, so it
                 # runs before the render and its fixes go into the one render.
                 review_note = None

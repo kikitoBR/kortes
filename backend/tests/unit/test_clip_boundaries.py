@@ -363,3 +363,36 @@ def test_ai_sanitizes_hook_span(hook, expected):
     )
     ai._sanitize_hook_span(segment, 10, 40)
     assert (segment.hook_start_time, segment.hook_end_time) == expected
+
+
+def _end_of(tmp_path, words, end):
+    video = tmp_path / "end.mp4"
+    video.with_suffix(".transcript_cache.json").write_text(
+        json.dumps({"version": 2, "words": _words(*words), "utterances": [], "source_duration": 900.0}), encoding="utf-8"
+    )
+    return video_utils.extend_keep_ranges_to_sentence_boundary(video, [(10.0, end)])[-1][1]
+
+
+def test_the_end_reaches_the_close_of_the_sentence_four_seconds_on(tmp_path):
+    # A real clip: chosen end 123.0, "...na linha de produção que a gente vai visitar agora." closes at 127.04.
+    words = [("jeito", 122.5, 123.4), ("muito", 123.42, 124.06), ("cuidadoso", 124.06, 125.54),
+             ("que", 125.54, 126.06), ("visitar", 126.06, 126.74), ("agora.", 126.74, 127.04), ("As", 128.94, 129.04)]
+    assert _end_of(tmp_path, words, 123.0) == pytest.approx(127.39)
+
+
+def test_a_far_sentence_end_stops_at_a_comma_or_a_breath_never_inside_a_word(tmp_path):
+    # Another real one: the sentence only closes 14 s on, so the clip stops at "bater as asas,".
+    words = [("solar,", 803.49, 804.23), ("porque", 804.23, 805.79), ("céu,", 805.79, 806.19), ("voando", 806.19, 807.63),
+             ("asas,", 807.63, 808.11), ("Aproveita", 808.33, 809.15), ("correntes", 809.15, 809.89), ("quentes", 809.89, 810.21)]
+    end = _end_of(tmp_path, words, 804.0)
+    assert 808.11 < end <= 808.33
+    # No comma and no breath: at least the word being said is finished.
+    flat = [(f"palavra{i}", 20 + i * 0.5, 20.5 + i * 0.5) for i in range(20)]
+    assert _end_of(tmp_path, flat, 22.2) == pytest.approx(22.5)
+
+
+def test_the_breath_after_the_sentence_never_takes_the_next_word(tmp_path):
+    glued = [("visitar", 106.98, 107.28), ("agora.", 107.34, 107.64), ("As", 107.70, 108.0), ("células", 108.06, 108.36)]
+    assert _end_of(tmp_path, glued, 107.0) == pytest.approx(107.68)
+    apart = [*glued[:2], ("As", 109.0, 109.3)]
+    assert _end_of(tmp_path, apart, 107.0) == pytest.approx(107.64 + timeline.CLIP_END_PADDING_SECONDS)

@@ -47,13 +47,35 @@ def word_ends_sentence(text: str) -> bool:
     return bool(SENTENCE_END_RE.search((text or "").strip()))
 
 
+def _natural_end(words: List[Dict[str, Any]], last_end: float) -> Optional[float]:
+    """The best place to stop when no sentence closes in reach: a comma, a breath, or at least a whole word."""
+    best: Optional[Tuple[float, float]] = None
+    for word, following in zip(words, words[1:]):
+        word_end = float(word["end"])
+        if word_end <= last_end + 0.05:
+            continue
+        gap = max(0.0, float(following["start"]) - word_end)
+        comma = str(word.get("text", "")).rstrip("\"')]}").endswith((",", ";", ":"))
+        score = gap + (0.5 if comma else 0.0)
+        if best is None:
+            # Nothing better than finishing the word being said.
+            best = (0.2, word_end + min(gap / 2, CLIP_END_PADDING_SECONDS))
+        if score > best[0]:
+            best = (score, word_end + min(gap / 2, CLIP_END_PADDING_SECONDS))
+    return best[1] if best else None
+
+
 def extend_keep_ranges_to_sentence_boundary(
     video_path: Path,
     keep_ranges: List[Tuple[float, float]],
     max_extension_seconds: float = CLIP_END_SENTENCE_EXTENSION_SECONDS,
     padding_seconds: float = CLIP_END_PADDING_SECONDS,
 ) -> List[Tuple[float, float]]:
-    """Extend the final source range when a clip end lands mid-sentence."""
+    """Extend the final source range when a clip end lands mid-sentence.
+
+    The close of the sentence is looked for up to ``max_extension_seconds`` after the end; when it
+    is farther away, the clip stops at the most natural break on the way (``_natural_end``).
+    """
     normalized = normalize_source_ranges(keep_ranges)
     if not normalized:
         return []
@@ -100,8 +122,13 @@ def extend_keep_ranges_to_sentence_boundary(
             continue
         extended_end = max(extended_end, word_end)
         if word_ends_sentence(str(word.get("text", ""))):
-            extended_end += max(0.0, padding_seconds)
+            # The breath after it, but never the start of the next word.
+            padded = extended_end + max(0.0, padding_seconds)
+            following = get_absolute_words_in_range(transcript_data, extended_end, padded)
+            extended_end = max(extended_end, min(padded, float(following[0]["start"]) - 0.02)) if following else padded
             break
+    else:
+        extended_end = _natural_end(nearby_words, last_end) or extended_end
 
     if extended_end <= last_end:
         return normalized

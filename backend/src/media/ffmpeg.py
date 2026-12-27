@@ -1,6 +1,6 @@
 """Ffmpeg helpers for the video pipeline."""
 
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from pathlib import Path
 from ..clip_source_map import normalize_source_ranges
 from ..config import get_config
@@ -8,6 +8,8 @@ import json
 import math
 import re
 import subprocess
+import tempfile
+import threading
 from .common import (
     AUDIO_BITRATE,
     CROSSFADE_MAX_SECONDS,
@@ -44,6 +46,38 @@ def run_ffmpeg_command(command: List[str], timeout: int = 900) -> subprocess.Com
     if result.returncode != 0:
         logger.error("Command failed: %s\n%s", " ".join(command), result.stderr[-4000:])
     return result
+
+
+def run_ffmpeg_with_progress(
+    command: List[str], duration: float, on_progress: Callable[[float], None], timeout: int = 900
+) -> subprocess.CompletedProcess:
+    """``run_ffmpeg_command`` for an encode of ``duration`` seconds, telling the share done (0-1)."""
+    command = [command[0], "-progress", "pipe:1", "-nostats", *command[1:]]
+    # stderr goes to a file: two pipes read one after the other could block ffmpeg.
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, text=True)
+        stop = threading.Timer(timeout, process.kill)
+        stop.start()
+        try:
+            for line in process.stdout:
+                key, _, value = line.strip().partition("=")
+                if key == "out_time_us" and value.lstrip("-").isdigit() and duration > 0:
+                    try:
+                        on_progress(min(1.0, max(0.0, int(value) / 1_000_000 / duration)))
+                    except Exception:
+                        logger.debug("Progress callback failed", exc_info=True)
+            process.wait()
+        finally:
+            stop.cancel()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdout.close()
+        errors.seek(0)
+        stderr = errors.read().decode("utf-8", "replace")
+    if process.returncode != 0:
+        logger.error("Command failed: %s\n%s", " ".join(command), stderr[-4000:])
+    return subprocess.CompletedProcess(command, process.returncode, "", stderr)
 
 
 def ffprobe_has_audio(video_path: Path) -> bool:

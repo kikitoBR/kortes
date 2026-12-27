@@ -808,7 +808,17 @@ export default function TaskPage() {
           <div className="space-y-8">
             {task.source_type === "live" && task.live_embed && !task.live_stopping && <LiveWatch embed={task.live_embed} />}
             {task.status === "processing" && (
-              <AssemblyShow show={show} message={progressMessage} live={task.source_type === "live"} />
+              <AssemblyShow
+                show={show}
+                message={progressMessage}
+                live={task.source_type === "live"}
+                clips={clips}
+                onWatch={(clipId) => setFocusIndex(sortedClips.findIndex((clip) => clip.id === clipId))}
+                onDownload={(clipId) => {
+                  const ready = clips.find((clip) => clip.id === clipId);
+                  if (ready) handleDownloadClip(ready);
+                }}
+              />
             )}
             <ProcessingPanel status={task.status} progress={progress} message={progressMessage} readyCount={clips.length} live={task.source_type === "live"} stopping={task.live_stopping} />
             {clips.length > 0 && (

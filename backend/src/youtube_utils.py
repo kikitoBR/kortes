@@ -48,8 +48,8 @@ _BOT_CHECK_MEMORY_SECONDS = 3600
 _recent_bot_checks: Dict[str, float] = {}
 
 
-def _note_bot_check(video_id: Optional[str], error: Any) -> None:
-    """Remember that YouTube answered this video with its bot check.
+def _note_bot_check(video_id: Optional[str], error: Any) -> bool:
+    """Remember that YouTube answered this video with its bot check (True when it did).
 
     The reason is otherwise lost behind the fallback providers, and callers
     only see that metadata or the download came back empty.
@@ -61,6 +61,8 @@ def _note_bot_check(video_id: Optional[str], error: Any) -> None:
             "YouTube bot check for %s; refresh the cookies file (YTDLP_COOKIES_FILE)",
             video_id,
         )
+        return True
+    return False
 
 
 def youtube_bot_check_message() -> str:
@@ -460,7 +462,9 @@ def _fetch_video_info_with_ytdlp(url: str) -> Dict[str, Any]:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as exc:
-        _note_bot_check(video_id, exc)
+        if _note_bot_check(video_id, exc):
+            # Asking again right away gets the same answer and prolongs the block.
+            raise
         logger.warning(
             "yt-dlp extract_info failed for %s (%s); trying web scraper fallback",
             video_id,
@@ -633,6 +637,9 @@ def get_youtube_video_info(
     if last_error:
         logger.warning("YouTube video info fetch failed for %s: %s", video_id, last_error)
 
+    if youtube_blocked_by_bot_check(url):
+        return None
+
     # Final resilient fallback: try the web scraper if prior attempts failed
     try:
         web_info = _fetch_video_info_from_web(url)
@@ -790,7 +797,8 @@ def _download_youtube_video_with_ytdlp(
 
         except yt_dlp.utils.DownloadError as e:
             last_error = str(e)
-            _note_bot_check(video_id, e)
+            if _note_bot_check(video_id, e):
+                break
             logger.warning("Download attempt %s failed: %s", attempt + 1, e)
             if attempt < max_retries - 1:
                 wait_time = 2**attempt

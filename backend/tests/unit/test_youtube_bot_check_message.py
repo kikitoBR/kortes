@@ -39,3 +39,24 @@ def test_the_google_key_never_reaches_the_error(monkeypatch):
     with pytest.raises(ValueError) as error:
         youtube_utils._fetch_video_info_with_youtube_data_api("https://www.youtube.com/watch?v=abcdefghijk")
     assert "SECRET" not in str(error.value) and "403" in str(error.value)
+
+
+def test_a_refusal_is_not_followed_by_more_requests(monkeypatch, tmp_path):
+    asked = []
+
+    def refuse(self, *_args, **_kwargs):
+        asked.append("yt-dlp")
+        raise youtube_utils.yt_dlp.utils.DownloadError("Sign in to confirm you’re not a bot")
+
+    monkeypatch.setattr(youtube_utils.yt_dlp.YoutubeDL, "extract_info", refuse)
+    monkeypatch.setattr(youtube_utils.yt_dlp.YoutubeDL, "download", refuse)
+    monkeypatch.setattr(youtube_utils, "_fetch_video_info_from_web", lambda url: asked.append("page"))
+    monkeypatch.setattr(youtube_utils, "_recent_bot_checks", {})
+    config = youtube_utils.get_config()
+    monkeypatch.setattr(config, "temp_dir", str(tmp_path))
+    monkeypatch.setattr(config, "resolve_youtube_data_api_key", lambda: None)
+    monkeypatch.setattr(config, "youtube_metadata_provider", "yt_dlp")
+    url = "https://www.youtube.com/watch?v=abcdefghijk"
+    assert youtube_utils.get_youtube_video_info(url) is None
+    assert asked == ["yt-dlp"]
+    assert youtube_utils.youtube_blocked_by_bot_check(url)

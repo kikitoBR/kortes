@@ -690,27 +690,3 @@ def test_follow_cx_tracks_the_chosen_face_not_the_largest():
 
     assert pieces
     assert min(min(p[2], p[3]) for p in pieces) > 800
-
-
-def test_motion_fallback_ignores_brief_listener_motion():
-    # Left speaker talks throughout (30 fps samples); the listener on the right
-    # moves the mic for a second, twice. The frame must stay on the speaker.
-    times = [i / 30 for i in range(600)]
-    left = [1.0] * 600
-    right = [0.6] * 600
-    for start in (120, 360):
-        for i in range(start, start + 30):
-            right[i] = 1.5
-    timeline_segments = reframing.build_speaker_timeline_from_motion(times, left, right)
-
-    assert [segment["speaker"] for segment in timeline_segments] == ["left"]
-
-
-def test_motion_fallback_still_follows_a_real_speaker_change():
-    times = [i / 30 for i in range(600)]
-    left = [1.0] * 300 + [0.4] * 300
-    right = [0.4] * 300 + [1.0] * 300
-    timeline_segments = reframing.build_speaker_timeline_from_motion(times, left, right)
-
-    assert [segment["speaker"] for segment in timeline_segments] == ["left", "right"]
-    assert 10.0 <= timeline_segments[1]["start"] <= 12.0

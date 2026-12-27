@@ -376,7 +376,7 @@ async def supoclip_create_clip_task(
         url: YouTube or direct video URL to clip.
         title: Optional task title.
         processing_mode: 'fast' | 'balanced' | 'quality'.
-        output_format: 'vertical' | 'vertical_pan' | 'vertical_split' | 'vertical_gameplay' | 'original'.
+        output_format: 'vertical' (follows whoever is talking; 'vertical_pan' is the same) | 'vertical_split' | 'vertical_gameplay' | 'original'.
         add_subtitles: Whether to burn in subtitles.
         caption_template: Caption template id.
         include_broll: Whether to add B-roll overlays.

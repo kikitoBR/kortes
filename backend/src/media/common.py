@@ -64,7 +64,7 @@ TRANSCRIPT_CACHE_SCHEMA_VERSION = 2
 
 VALID_OUTPUT_FORMATS = {
     "vertical",
-    "vertical_pan",
+    "vertical_pan",  # the old "Seguir orador": now the same as "vertical", kept for old videos and the API
     "vertical_split",
     "vertical_gameplay",  # webcam on top, game below
     "vertical_gameplay_bottom",  # game on top, webcam below

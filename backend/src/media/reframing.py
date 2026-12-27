@@ -392,23 +392,6 @@ def count_scene_cuts(video_path: Path, threshold: float = 0.35) -> int:
     return len(re.findall(r"pts_time:", result.stderr))
 
 
-def parse_motion_metadata(path: Path) -> Tuple[List[float], List[float]]:
-    times: List[float] = []
-    values: List[float] = []
-    current_time: Optional[float] = None
-    for line in path.read_text(errors="ignore").splitlines():
-        time_match = re.search(r"pts_time:([0-9.]+)", line)
-        if time_match:
-            current_time = float(time_match.group(1))
-            continue
-        value_match = re.search(r"lavfi\.signalstats\.YAVG=([0-9.]+)", line)
-        if value_match and current_time is not None:
-            times.append(current_time)
-            values.append(float(value_match.group(1)))
-            current_time = None
-    return times, values
-
-
 def smooth_values(values: List[float], window: int = 15) -> List[float]:
     if not values:
         return []
@@ -419,82 +402,6 @@ def smooth_values(values: List[float], window: int = 15) -> List[float]:
         end = min(len(values), idx + half + 1)
         smoothed.append(sum(values[start:end]) / (end - start))
     return smoothed
-
-
-def build_speaker_timeline_from_motion(
-    times: List[float],
-    left_values: List[float],
-    right_values: List[float],
-    min_duration: float = 2.0,
-    margin: float = 1.15,
-    switch_after: float = 1.5,
-) -> List[Dict[str, Any]]:
-    """Left/right speaker timeline from raw region motion (no transcript).
-
-    Fallback when diarized speaker framing is unavailable. Raw motion also
-    rises when a listener gestures or moves the mic, so the other side must
-    lead for ``switch_after`` seconds in a row before the frame moves, and
-    every shot is held for ``min_duration`` seconds.
-    """
-    if not times or len(left_values) != len(right_values):
-        return []
-
-    def normalize(values: List[float]) -> List[float]:
-        mean_value = sum(values) / max(len(values), 1)
-        return [value / mean_value if mean_value > 0 else 0.0 for value in values]
-
-    left = smooth_values(normalize(left_values))
-    right = smooth_values(normalize(right_values))
-    if not left or not right:
-        return []
-
-    current = 0 if left[0] >= right[0] else 1
-    speakers: List[int] = []
-    challenger_since: Optional[float] = None
-    for t, left_value, right_value in zip(times, left, right):
-        other_leads = (
-            right_value > left_value * margin
-            if current == 0
-            else left_value > right_value * margin
-        )
-        if not other_leads:
-            challenger_since = None
-        elif challenger_since is None:
-            challenger_since = t
-        if challenger_since is not None and t - challenger_since >= switch_after:
-            current = 1 - current
-            challenger_since = None
-        speakers.append(current)
-
-    segments: List[Dict[str, Any]] = []
-    idx = 0
-    while idx < len(speakers):
-        end_idx = idx
-        while end_idx + 1 < len(speakers) and speakers[end_idx + 1] == speakers[idx]:
-            end_idx += 1
-        seg_start = times[idx]
-        seg_end = times[min(end_idx + 1, len(times) - 1)]
-        if seg_end <= seg_start:
-            seg_end = seg_start + 0.05
-        segments.append(
-            {
-                "start": seg_start,
-                "end": seg_end,
-                "speaker": "left" if speakers[idx] == 0 else "right",
-            }
-        )
-        idx = end_idx + 1
-
-    merged: List[Dict[str, Any]] = []
-    for segment in segments:
-        if merged and segment["end"] - segment["start"] < min_duration:
-            merged[-1]["end"] = segment["end"]
-            continue
-        if merged and merged[-1]["speaker"] == segment["speaker"]:
-            merged[-1]["end"] = segment["end"]
-            continue
-        merged.append(segment)
-    return merged
 
 
 def cluster_two_face_regions(
@@ -544,45 +451,8 @@ def cluster_two_face_regions(
     return {"left": left, "right": right}
 
 
-def build_pan_expression(
-    timeline: List[Dict[str, Any]], left_x: int, right_x: int, ramp: float = 0.45
-) -> str:
-    """Eased crop-x expression that glides between two speaker framings.
-
-    Instead of snapping the crop instantly at each speaker change, this ramps
-    smoothly over ``ramp`` seconds, giving a natural camera-pan feel.
-    """
-    if not timeline:
-        return str(left_x)
-
-    def x_for(speaker: str) -> int:
-        return left_x if speaker == "left" else right_x
-
-    keys: List[Tuple[float, float]] = [(0.0, float(x_for(timeline[0]["speaker"])))]
-    for segment in timeline:
-        switch_t = max(0.0, float(segment["start"]))
-        target = float(x_for(segment["speaker"]))
-        if abs(target - keys[-1][1]) < 1.0:
-            continue
-        keys.append((switch_t, keys[-1][1]))  # hold previous framing until switch
-        keys.append((switch_t + ramp, target))  # then ease into the new framing
-
-    cleaned: List[Tuple[float, int]] = []
-    for t, x in keys:
-        if cleaned and t <= cleaned[-1][0]:
-            t = cleaned[-1][0] + 0.01
-        cleaned.append((t, int(round(x))))
-
-    if len(cleaned) < 2:
-        return str(int(cleaned[0][1]) if cleaned else left_x)
-    return build_smooth_pan_expression(cleaned)
-
-
-def detect_speaker_reframe_plan(
-    clip_path: Path,
-    output_format: str,
-) -> Optional[Dict[str, Any]]:
-    """Build a speaker-aware pan or split-screen plan for a trimmed clip."""
+def detect_speaker_reframe_plan(clip_path: Path) -> Optional[Dict[str, Any]]:
+    """The two boxes of a split screen ("Tela dividida"), or None when the clip does not have two steady faces."""
     try:
         width, height = ffprobe_video_size(clip_path)
         if width / max(height, 1) <= 1.2:
@@ -590,7 +460,7 @@ def detect_speaker_reframe_plan(
 
         scene_cuts = count_scene_cuts(clip_path)
         if scene_cuts > 2:
-            logger.info("Skipping speaker reframe: %d scene cuts detected", scene_cuts)
+            logger.info("Skipping the split screen: %d scene cuts detected", scene_cuts)
             return None
 
         duration = ffprobe_duration(clip_path)
@@ -598,85 +468,9 @@ def detect_speaker_reframe_plan(
         regions = cluster_two_face_regions(face_centers, width, height)
         if not regions:
             return None
-
-        crop_w = round_to_even(min(width, int(height * 9 / 16)))
-        left_x = clamp_even(
-            regions["left"]["center_x"] - crop_w // 2,
-            0,
-            max(0, width - crop_w),
-        )
-        right_x = clamp_even(
-            regions["right"]["center_x"] - crop_w // 2,
-            0,
-            max(0, width - crop_w),
-        )
-
-        if output_format == "vertical_split":
-            return {
-                "mode": "split",
-                "width": width,
-                "height": height,
-                "regions": regions,
-            }
-
-        with tempfile.TemporaryDirectory(prefix="supoclip_motion_") as motion_dir:
-            left_motion = Path(motion_dir) / "left.txt"
-            right_motion = Path(motion_dir) / "right.txt"
-            left = regions["left"]
-            right = regions["right"]
-            filter_complex = (
-                f"[0:v]split=2[l][r];"
-                f"[l]crop={left['roi_w']}:{left['roi_h']}:{left['roi_x']}:{left['roi_y']},"
-                f"format=gray,tblend=all_mode=difference,signalstats,"
-                f"metadata=mode=print:key=lavfi.signalstats.YAVG:file={ffmpeg_escape_filter_path(left_motion)}[lo];"
-                f"[r]crop={right['roi_w']}:{right['roi_h']}:{right['roi_x']}:{right['roi_y']},"
-                f"format=gray,tblend=all_mode=difference,signalstats,"
-                f"metadata=mode=print:key=lavfi.signalstats.YAVG:file={ffmpeg_escape_filter_path(right_motion)}[ro]"
-            )
-            result = run_ffmpeg_command(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-i",
-                    str(clip_path),
-                    "-filter_complex",
-                    filter_complex,
-                    "-map",
-                    "[lo]",
-                    "-f",
-                    "null",
-                    "-",
-                    "-map",
-                    "[ro]",
-                    "-f",
-                    "null",
-                    "-",
-                ],
-                timeout=300,
-            )
-            if result.returncode != 0:
-                return None
-            times, left_values = parse_motion_metadata(left_motion)
-            _, right_values = parse_motion_metadata(right_motion)
-            timeline = build_speaker_timeline_from_motion(
-                times,
-                left_values,
-                right_values,
-            )
-            if len(timeline) < 2:
-                return None
-
-        return {
-            "mode": "pan",
-            "width": width,
-            "height": height,
-            "crop_w": crop_w,
-            "crop_h": height,
-            "x_expression": build_pan_expression(timeline, left_x, right_x),
-            "timeline": timeline,
-        }
+        return {"width": width, "height": height, "regions": regions}
     except Exception as exc:
-        logger.warning("Speaker reframe planning failed: %s", exc)
+        logger.warning("Split screen planning failed: %s", exc)
         return None
 
 
@@ -1515,7 +1309,7 @@ def build_vertical_filter_plan(
     height: int,
     speaker_turns: Optional[List[Dict[str, Any]]] = None,
     speaker_words: Optional[List[Dict[str, Any]]] = None,
-    speaker_chain_tried: bool = False,
+    follow_speaker: bool = True,
 ) -> Tuple[str, str]:
     """Build the 9:16 reframing filter for the default vertical mode.
 
@@ -1523,10 +1317,9 @@ def build_vertical_filter_plan(
     the frame: a clip with faceless shots, or whose face changes place from one
     scene to the next, is cropped scene by scene (``build_fill_pieces``). The whole picture over a blurred fill is its own
     format ("Fundo borrado"), never mixed into this one.
-    With diarized speaker turns, multi-person wide shots cut to whoever is
-    talking (see ``speaker_framing``); otherwise the dominant face is tracked.
-    ``speaker_chain_tried`` means the caller already ran that speaker analysis
-    on this clip and it found nobody to cut to, so it is not decoded again.
+    Scenes with two or more people show whoever is talking, by the lips
+    (``talking_face``), with or without speaker labels; when the lips cannot be read, diarized turns decide (see
+    ``speaker_framing``), and else the dominant face is tracked.
     """
     crop_w, crop_h = compute_vertical_crop_dims(width, height)
     duration = ffprobe_duration(input_path)
@@ -1565,7 +1358,19 @@ def build_vertical_filter_plan(
     # Decide the layout over time. All-face clips keep the crop above.
     plan = build_layout_plan(track, scene_cuts, duration)
     fit_intervals = [(s["start"], s["end"]) for s in plan if s["kind"] == "fit"]
-    if not fit_intervals and speaker_words and not speaker_chain_tried:
+    talking: Dict[Tuple[float, float], List[Tuple[float, float, float, float]]] = {}
+    exact_cuts: Optional[List[float]] = None
+    if track and follow_speaker:
+        try:
+            from .talking_face import talking_face_pieces
+
+            exact_cuts = exact_scene_cuts(input_path)
+            talking = talking_face_pieces(
+                input_path, width, height, crop_w, duration, exact_cuts, speaker_turns, speaker_words
+            )
+        except Exception as exc:
+            logger.warning("Talking face analysis failed (%s); tracking the dominant face", exc)
+    if not talking and not fit_intervals and speaker_words:
         # All-face clip with diarized speech: cut to whoever is talking on
         # multi-person wide shots (a single voice holds the face that talks,
         # not the biggest one).
@@ -1574,12 +1379,14 @@ def build_vertical_filter_plan(
         )
         if speaker_chain:
             return (speaker_chain, "vf")
-    if fit_intervals or moving:
+    if exact_cuts is not None:
+        scene_cuts = exact_cuts
+    elif fit_intervals or moving:
         try:
             scene_cuts = exact_scene_cuts(input_path)
         except Exception as exc:
             logger.warning("Exact scene cuts failed (%s); using the coarse ones", exc)
-    if not fit_intervals and not (moving and any(0.1 < cut < duration - 0.1 for cut in scene_cuts)):
+    if not talking and not fit_intervals and not (moving and any(0.1 < cut < duration - 0.1 for cut in scene_cuts)):
         # Static, all-face clip: add the slow Ken Burns punch-in. (The moving
         # tracked crop keeps the plain chain — it already has motion.)
         if not moving:
@@ -1591,6 +1398,9 @@ def build_vertical_filter_plan(
     from .speaker_framing import build_crop_x_expression
 
     pieces = build_fill_pieces(track, scene_cuts, duration, width, crop_w)
+    for (start, end), found in talking.items():
+        others = [piece for piece in pieces if piece[1] <= start or piece[0] >= end]
+        pieces = sorted(others + found)
     logger.info(
         "Scene-by-scene vertical crop: %d scene(s), %d shot(s) without a face", len(scene_cuts) + 1, len(fit_intervals)
     )
@@ -1643,6 +1453,7 @@ def render_reframed_clip_ffmpeg(
     webcam_region: Optional[Dict[str, float]] = None,
     gameplay_regions: Optional[Dict[str, Dict[str, int]]] = None,
     gameplay_checked: bool = False,
+    follow_speaker: bool = True,
     on_framing: Optional[Callable[[Optional[Dict[str, Any]]], None]] = None,
     on_progress: Optional[Callable[[float], None]] = None,
 ) -> Tuple[bool, int, int]:
@@ -1654,6 +1465,8 @@ def render_reframed_clip_ffmpeg(
     Collapsing reframing + subtitle burn into a single encode avoids a whole
     generation of re-encode loss. The pass uses the high-quality profile, CFR
     output and loudness-normalised audio.
+
+    ``follow_speaker`` False (``SPEAKER_FRAMING=false``) keeps the crop on the dominant face.
 
     ``on_framing`` gets the crop right before the encode (``crop_framing``, {"split": boxes} for a
     split screen, None for the other layouts); ``on_progress`` the share encoded (0-1).
@@ -1749,34 +1562,8 @@ def render_reframed_clip_ffmpeg(
         else:
             logger.info("No facecam found for gameplay layout; using default vertical framing")
 
-    speaker_chain_tried = False
-    if output_format == "vertical_pan" and speaker_words:
-        speaker_chain_tried = True
-        speaker_chain = build_diarized_speaker_chain(
-            input_path, width, height, speaker_turns, speaker_words
-        )
-        if speaker_chain:
-            command = [
-                "ffmpeg", "-y", "-i", str(input_path),
-                "-vf", f"{speaker_chain},{subs}" if subs else speaker_chain,
-                *build_final_video_encode_args(fps=fps),
-                *audio_args,
-                "-movflags", "+faststart",
-                str(output_path),
-            ]
-            return encode(command, framing_of(speaker_chain)).returncode == 0, 1080, 1920
-
-    # Raw-motion panning only helps when several people take turns; with a
-    # single voice it chases whoever moves (an interviewer handling the mic),
-    # so those clips fall through to the steady default framing instead.
-    single_voice = output_format == "vertical_pan" and speaker_words and not speaker_turns
-    plan = (
-        detect_speaker_reframe_plan(input_path, output_format)
-        if output_format in {"vertical_pan", "vertical_split"} and not single_voice
-        else None
-    )
-
-    if plan and plan["mode"] == "split":
+    plan = detect_speaker_reframe_plan(input_path) if output_format == "vertical_split" else None
+    if plan:
         left = plan["regions"]["left"]
         right = plan["regions"]["right"]
         vstack_tail = f",{subs}" if subs else ""
@@ -1804,27 +1591,11 @@ def render_reframed_clip_ffmpeg(
         ]
         return encode(command, {"split": boxes}).returncode == 0, 1080, 1920
 
-    if plan and plan["mode"] == "pan":
-        video_filter = (
-            f"crop={plan['crop_w']}:{plan['crop_h']}:x='{plan['x_expression']}':y=0,"
-            f"{VERTICAL_SCALE_CHAIN}"
-        )
-        if subs:
-            video_filter = f"{video_filter},{subs}"
-        command = [
-            "ffmpeg", "-y", "-i", str(input_path),
-            "-vf", video_filter,
-            *build_final_video_encode_args(fps=fps),
-            *audio_args,
-            "-movflags", "+faststart",
-            str(output_path),
-        ]
-        return encode(command, framing_of(video_filter)).returncode == 0, 1080, 1920
-
-    # Default "vertical": the crop follows the face and always fills the frame.
+    # Default "vertical": the crop follows whoever talks and always fills the frame.
+    # "vertical_pan" (the old "Seguir orador") is the same thing.
     video_filter, _ = build_vertical_filter_plan(
         input_path, width, height, speaker_turns, speaker_words,
-        speaker_chain_tried=speaker_chain_tried,
+        follow_speaker=follow_speaker,
     )
     if subs:
         video_filter = f"{video_filter},{subs}"

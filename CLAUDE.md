@@ -473,6 +473,15 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
 - "Auto 9:16" (`vertical`) always fills the frame. A clip with shots without a face, or whose face moves between scenes, is cropped scene by scene
   (`reframing.build_fill_pieces`): on the face, else on a small steady figure, else the middle, and it only jumps on the
   exact frame of a scene cut (`exact_scene_cuts`). The whole picture over a blur is only `vertical_blur`, never mixed in.
+- **Who the crop follows** (`media/talking_face.py`; `vertical`, "Auto 9:16";
+  `vertical_pan`, the old "Seguir orador", is off the page and renders the same, for old videos and the API):
+  in every scene with two or more faces, whoever is talking, read by the lips and so with no speaker labels (Groq and
+  Whisper write none). Each mouth is compared with its own usual level in that seat, never with the others' (a listener
+  in profile can seem to move more); hair and clothes tell who is the same person in another angle; changing person has
+  a price, and never happens within 1 s of a scene cut. AssemblyAI's labels only make that price lower between turns.
+  Measured on 4 clips of a 3-person, multi-camera interview against the transcript: right 95-99% of the time; it can still
+  miss a question of a few seconds in a wide shot, where faces are small. Costs ~4 s per 45 s of 1080p. When it fails:
+  the labels' own framing (`speaker_framing`), then the biggest face. `SPEAKER_FRAMING=false` turns it off.
 - Webcam layouts (`WEBCAM_OUTPUT_FORMATS`): `vertical_gameplay` (webcam top), `vertical_gameplay_bottom` (game top),
   `vertical_cam_float` (game full screen, webcam 480 px wide floating at 40,300 with a white border). `vertical_blur`
   puts the whole picture over a blurred fill. The editor mirrors them (`Framing.layout` `gameplay`/`float`,

@@ -998,7 +998,7 @@ function FramingGlyph({ kind }: { kind: OutputFormat }) {
         <span className="flex h-9 w-5 flex-col gap-0.5 rounded-[3px] border-2 border-foreground/70 p-0.5"><span className="flex-1 rounded-[1px] bg-foreground/30" /><span className="flex-1 rounded-[1px] bg-foreground/30" /></span>
       ) : (
         <span className="relative flex h-9 w-5 items-center justify-center rounded-[3px] border-2 border-foreground/70">
-          <span className={cn("size-2 rounded-full bg-brand", kind === "vertical_pan" && "motion-safe:animate-[pulse_1.4s_ease-in-out_infinite]")} />
+          <span className="size-2 rounded-full bg-brand motion-safe:animate-[pulse_1.4s_ease-in-out_infinite]" />
         </span>
       )}
     </span>

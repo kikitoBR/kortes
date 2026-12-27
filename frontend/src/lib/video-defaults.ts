@@ -6,7 +6,6 @@ import { DEFAULT_TITLE_STYLE, normalizeTitleStyle, TITLE_COLORS, type TitleStyle
 
 export type OutputFormat =
   | "vertical"
-  | "vertical_pan"
   | "vertical_split"
   | "vertical_gameplay"
   | "vertical_gameplay_bottom"
@@ -20,8 +19,7 @@ export type ClipDuration = "auto" | "short" | "medium" | "long";
 export type Strictness = "more" | "balanced" | "best";
 
 export const FRAMINGS: { id: OutputFormat; label: string; hint: string }[] = [
-  { id: "vertical", label: "Auto 9:16", hint: "Corte vertical com rastreamento facial" },
-  { id: "vertical_pan", label: "Seguir orador", hint: "Acompanha quem estiver falando" },
+  { id: "vertical", label: "Auto 9:16", hint: "Acompanha quem estiver falando" },
   { id: "vertical_split", label: "Tela dividida", hint: "Dois oradores empilhados" },
   { id: "vertical_gameplay", label: "Webcam em cima", hint: "Webcam em cima, jogo embaixo" },
   { id: "vertical_gameplay_bottom", label: "Jogo em cima", hint: "Jogo em cima, webcam embaixo" },

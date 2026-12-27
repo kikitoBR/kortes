@@ -182,17 +182,43 @@ def test_goes_on_from_the_parts_already_done(site, tmp_path):
     assert len(site.requests) == 3
 
 
+def said(text, start, step, speaker=None):
+    """A line whose words come one every ``step`` seconds."""
+    found = [{"word": w, "start": start + i * step, "end": start + (i + 1) * step, "speaker": speaker}
+             for i, w in enumerate(text.split())]
+    return {"start": start, "end": found[-1]["end"], "text": text, "words": found}
+
+
+def joined(before, after):
+    end, begin = cloud._seam(before, after, 300.0, 306.0)
+    kept = cloud._between(before, 0.0, end) + cloud._between(after, begin, float("inf"))
+    return " ".join(w["word"] for s in kept for w in s["words"])
+
+
 def test_a_word_across_the_seam_is_kept_once():
-    segment = {"start": 298.0, "end": 304.0, "text": "a b c", "words": [
-        {"word": "a", "start": 299.0, "end": 300.4}, {"word": "b", "start": 300.5, "end": 302.0},
-        {"word": "c", "start": 303.5, "end": 304.0}]}
-    seam = cloud._seam([segment], [segment], 300.0, 306.0)
-    assert seam == pytest.approx(305.0)  # the longest pause: after "c"
+    segment = said("a b c d", 299.5, 1.0)
+    assert joined([segment], [segment]) == "a b c d"
     # Only one part heard words in the stretch: it keeps them all.
-    assert cloud._seam([], [segment], 300.0, 306.0) == 300.0
-    assert cloud._seam([segment], [], 300.0, 306.0) == 306.0
-    kept = cloud._between([segment], 300.0, 303.0)
+    assert cloud._seam([], [segment], 300.0, 306.0) == (300.0, 300.0)
+    assert cloud._seam([segment], [], 300.0, 306.0) == (306.0, 306.0)
+    kept = cloud._between([segment], 300.4, 301.5)
     assert [w["word"] for w in kept[0]["words"]] == ["b"] and kept[0]["text"] == "b"
+
+
+def test_last_words_squeezed_by_the_provider_are_not_said_twice():
+    # Seen in a real video: AssemblyAI gave the last words of a part 0.02 s each, before their real time.
+    before = [said("um caju do maior cajueiro do mundo.", 301.4, 0.2),
+              said("Nessa altura do campeonato, você já deve", 302.76, 0.02)]
+    after = [said("cajueiro do mundo. Nessa altura do campeonato você já deve tá olhando o cajueiro", 302.3, 0.25)]
+    assert joined(before, after).replace(",", "") == (
+        "um caju do maior cajueiro do mundo. Nessa altura do campeonato você já deve tá olhando o cajueiro")
+
+
+def test_parts_that_wrote_different_words_meet_in_the_longest_pause():
+    before = [said("alfa beta", 300.0, 0.5), said("gama", 304.0, 0.5)]
+    after = [said("alpha betta", 300.0, 0.5), said("gamma delta", 304.0, 0.5)]
+    assert cloud._seam(before, after, 300.0, 306.0) == (302.5, 302.5)
+    assert joined(before, after) == "alfa beta gamma delta"
 
 
 @pytest.mark.parametrize("session,local_only,desktop,expected", [

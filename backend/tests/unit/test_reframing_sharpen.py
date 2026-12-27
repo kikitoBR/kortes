@@ -33,19 +33,6 @@ def test_static_vertical_crop_sharpens_after_upscale():
     )
 
 
-def test_compositor_sharpens_face_crop_only():
-    crop_chain = reframing.VERTICAL_SCALE_CHAIN
-    graph = reframing.build_vertical_compositor_filter(
-        f"crop=608:1080:0:0,{crop_chain}", [(0.0, 2.0)], [(2.0, 4.0)]
-    )
-    layers = {part.split("]", 1)[0].lstrip("["): part for part in graph.split(";")}
-
-    assert UPSCALE_SHARPEN_FILTER in layers["crsrc"]
-    assert UPSCALE_SHARPEN_FILTER not in layers["bgsrc"]
-    # Landscape content is downscaled into the fit layer, so it stays unsharpened.
-    assert UPSCALE_SHARPEN_FILTER not in layers["ftsrc"]
-
-
 def test_original_format_is_not_sharpened(tmp_path):
     commands = []
 

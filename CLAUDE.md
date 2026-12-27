@@ -152,7 +152,8 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   each with its account e-mail) and answers lines, or an id to poll (`GET /api/v1/transcribe/{id}`). A part no account
   takes is done by local Whisper, and the PC does not ask again for 5 min. Done parts stay in `<stem>.cloud_parts.json`.
   Limits per customer in `speech_settings` (3 h/day free, 12 h Pro). Order in the app: the customer's own AssemblyAI
-  key, the site, Whisper. The card recommends the customer's own key (the 3 steps are open) but never requires it.
+  key, the site, Whisper. Two parts are joined at a word both wrote (`_same_words`), since a provider may squeeze the
+  times of a part's last words; the longest pause is the fallback. The card recommends the customer's own key (the 3 steps are open) but never requires it.
   "Transcrever só neste computador" (`KORTES_LOCAL_TRANSCRIPTION`) keeps the audio on the PC.
   An AssemblyAI account gets at most its `parallel_limit` parts at once (5 free, 200+ paid); once the app has the text,
   `DELETE /api/v1/transcribe/{id}` deletes it there. Every failure goes to **Painel → Problemas** (`site/src/lib/problems.ts`,
@@ -469,6 +470,9 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   defaults and `title_style` in the task metadata. Covers (`media/covers.py`) take the same style plus a font
   (`COVER_FONTS`) and a picture look (`COVER_LOOKS`).
 - Static talking-head crops get a slow ~5% Ken Burns punch-in (`kenburns_zoom_fragment`); tracked pans and split screens keep their own motion
+- "Auto 9:16" (`vertical`) always fills the frame. A clip with shots without a face is cropped scene by scene
+  (`reframing.build_fill_pieces`): on the face, else on a small steady figure, else the middle, and it only jumps on the
+  exact frame of a scene cut (`exact_scene_cuts`). The whole picture over a blur is only `vertical_blur`, never mixed in.
 - Webcam layouts (`WEBCAM_OUTPUT_FORMATS`): `vertical_gameplay` (webcam top), `vertical_gameplay_bottom` (game top),
   `vertical_cam_float` (game full screen, webcam 480 px wide floating at 40,300 with a white border). `vertical_blur`
   puts the whole picture over a blurred fill. The editor mirrors them (`Framing.layout` `gameplay`/`float`,

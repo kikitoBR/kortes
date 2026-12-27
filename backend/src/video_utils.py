@@ -130,7 +130,6 @@ from .media.reframing import (
     build_pan_expression,
     build_smooth_pan_expression,
     build_speaker_timeline_from_motion,
-    build_vertical_compositor_filter,
     build_vertical_filter_plan,
     cluster_two_face_regions,
     compute_vertical_crop_dims,

@@ -1289,11 +1289,9 @@ def build_layout_plan(
     scene_cuts: List[float],
     duration: float,
 ) -> List[Dict[str, Any]]:
-    """Classify a clip into 'face' (tracked crop) and 'fit' (full-frame) shots.
+    """Classify a clip into 'face' shots and 'fit' ones (no real face: a wide shot, a screen).
 
-    Talking-head shots become a tracked crop; content shots (tweets, graphs,
-    code — no real face) become a full-frame blurred-background fit so nothing
-    is cropped off. Boundaries are debounced and snapped to scene cuts.
+    Boundaries are debounced and snapped to scene cuts.
     """
     if duration <= 0 or not track:
         return [{"start": 0.0, "end": max(0.0, duration), "kind": "face"}]
@@ -1386,41 +1384,84 @@ def kenburns_zoom_fragment(duration: float, fps: int = OUTPUT_FPS) -> Optional[s
     )
 
 
-def build_vertical_compositor_filter(
-    crop_chain: str,
-    face_intervals: List[Tuple[float, float]],
-    fit_intervals: List[Tuple[float, float]],
-    blur_sigma: int = 14,
-) -> str:
-    """filter_complex switching between a tracked face crop and a blurred-
-    background full-frame fit over time. Produces a labelled [vout] stream.
+# A cut changes the tiny picture by at least this much (0-255), and this many times more than the frames around it.
+SCENE_CUT_MIN_JUMP = 10.0
+SCENE_CUT_RATIO = 4.0
 
-    Layers: a blurred fill background (always), the face crop on top during face
-    shots (covers the frame), and the centred full-frame fit during content
-    shots (background shows around it).
+
+def exact_scene_cuts(input_path: Path) -> List[float]:
+    """Scene cuts on the exact frame, so a crop never moves a few frames before or after its scene.
+
+    ``analyze_vertical_clip`` looks 3 times a second; this looks at every frame, as a tiny picture, and keeps
+    the jumps that stand out from the frames around them (a moving camera changes every frame a little).
     """
-    def enable_expr(intervals: List[Tuple[float, float]]) -> str:
-        if not intervals:
-            return "0"
-        return "+".join(
-            f"between(t\\,{a:.3f}\\,{b:.3f})" for a, b in intervals
-        )
-
-    face_en = enable_expr(face_intervals)
-    fit_en = enable_expr(fit_intervals)
-    # Smooth Gaussian background: blur at half resolution (plenty of detail for a
-    # heavy blur) with multiple passes for a true Gaussian falloff, then upscale
-    # 2x with bilinear so there's no lanczos ringing/blockiness — a creamy blur.
-    return (
-        "[0:v]split=3[bgsrc][crsrc][ftsrc];"
-        "[bgsrc]scale=540:960:force_original_aspect_ratio=increase,crop=540:960,"
-        f"gblur=sigma={blur_sigma}:steps=2,scale=1080:1920:flags=bilinear,setsar=1[bg];"
-        f"[crsrc]{crop_chain}[face];"
-        "[ftsrc]scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos,"
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[fit];"
-        f"[bg][face]overlay=0:0:enable='{face_en}'[t1];"
-        f"[t1][fit]overlay=(W-w)/2:(H-h)/2:enable='{fit_en}'[vout]"
+    small_w, small_h = 64, 36
+    fps = output_fps_for(input_path)
+    result = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-nostdin", "-an", "-sn", "-i", str(input_path),
+            "-vf", f"fps={fps},scale={small_w}:{small_h}:flags=area", "-pix_fmt", "bgr24", "-f", "rawvideo", "-",
+        ],
+        capture_output=True, timeout=600,
     )
+    size = small_w * small_h * 3
+    count = len(result.stdout) // size
+    if count < 3:
+        return []
+    frames = np.frombuffer(result.stdout[: count * size], dtype=np.uint8).reshape(count, size).astype(np.int16)
+    jumps = np.array([float(np.abs(frames[i] - frames[i - 1]).mean()) for i in range(1, count)])
+    around = max(3, int(round(fps * 0.4)))
+    cuts: List[float] = []
+    for i, jump in enumerate(jumps):
+        near = np.concatenate([jumps[max(0, i - around):i], jumps[i + 1:i + 1 + around]])
+        if jump < SCENE_CUT_MIN_JUMP or jump < SCENE_CUT_RATIO * float(np.median(near)) or jump < float(near.max()):
+            continue
+        # Halfway between the two frames: rounding never leaves the new scene's first frame with the old crop.
+        t = (i + 0.5) / fps
+        if not cuts or t - cuts[-1] > 0.2:
+            cuts.append(t)
+    return cuts
+
+
+def build_fill_pieces(
+    track: List[Tuple[float, Optional[float], float]],
+    scene_cuts: List[float],
+    duration: float,
+    width: int,
+    crop_w: int,
+) -> List[Tuple[float, float, float, float]]:
+    """Where the full-height crop sits, scene by scene: linear pieces (start, end, x0, x1).
+
+    A scene with a face follows it; one with only a small figure (a person far away) stays on it; one with
+    nobody stays in the middle. The crop only jumps where the picture itself cuts.
+    """
+    max_x = max(0, width - crop_w)
+    edges = [0.0, *(c for c in sorted(scene_cuts) if 0.1 < c < duration - 0.1), duration]
+    pieces: List[Tuple[float, float, float, float]] = []
+    for start, end in zip(edges, edges[1:]):
+        # Samples right on a cut may belong to either scene.
+        first, last = start + (0.05 if start > 0 else 0.0), end - (0.05 if end < duration else 0.0)
+        shot = [entry for entry in track if first <= entry[0] < last]
+        faces = [(t, c if c is not None and a >= FACE_PRESENCE_MIN_AREA else None, a) for t, c, a in shot]
+        centres = [c for _, c, _ in faces if c is not None]
+        # Leaves and textures give a stray "face" here and there: only a repeated one counts.
+        if len(centres) >= max(min(2, len(shot)), FACE_PRESENCE_RATE * len(shot)) and centres:
+            keys = build_crop_trajectory(faces, width, crop_w)
+            if keys and trajectory_has_movement(keys, crop_w):
+                keys = [(min(max(t, start), end), float(x)) for t, x in keys]
+                keys[0] = (start, keys[0][1])
+                keys.append((end, keys[-1][1]))
+                pieces.extend((t0, t1, x0, x1) for (t0, x0), (t1, x1) in zip(keys, keys[1:]) if t1 > t0)
+                continue
+        else:
+            centres = [c for _, c, _ in shot if c is not None]
+            steady = len(centres) >= max(3, FACE_PRESENCE_RATE * len(shot))
+            if not steady or float(np.percentile(centres, 80) - np.percentile(centres, 20)) > crop_w * 0.4:
+                centres = []
+        centre = float(np.median(centres)) if centres else width / 2.0
+        x = float(clamp_even(int(centre - crop_w / 2.0), 0, max_x))
+        pieces.append((start, end, x, x))
+    return pieces
 
 
 def build_diarized_speaker_chain(
@@ -1465,10 +1506,10 @@ def build_vertical_filter_plan(
 ) -> Tuple[str, str]:
     """Build the 9:16 reframing filter for the default vertical mode.
 
-    Returns (filter, mode): mode 'vf' is a simple crop chain; mode 'complex' is a
-    filter_complex producing [vout]. Talking-head-only clips use the cheap
-    tracked crop; clips containing content shots use the scene-aware compositor
-    so tweets / graphs / slides are shown in full instead of being cropped.
+    Returns (filter, mode): mode 'vf' is a crop chain. The picture always fills
+    the frame: a clip with faceless shots is cropped scene by scene
+    (``build_fill_pieces``). The whole picture over a blurred fill is its own
+    format ("Fundo borrado"), never mixed into this one.
     With diarized speaker turns, multi-person wide shots cut to whoever is
     talking (see ``speaker_framing``); otherwise the dominant face is tracked.
     ``speaker_chain_tried`` means the caller already ran that speaker analysis
@@ -1508,14 +1549,13 @@ def build_vertical_filter_plan(
             static_x = clamp_even(sx, 0, max(0, width - crop_w))
         crop_chain = f"crop={crop_w}:{crop_h}:{static_x}:0,{VERTICAL_SCALE_CHAIN}"
 
-    # Decide the layout over time. All-face clips skip the compositor (cheaper).
+    # Decide the layout over time. All-face clips keep the crop above.
     plan = build_layout_plan(track, scene_cuts, duration)
     fit_intervals = [(s["start"], s["end"]) for s in plan if s["kind"] == "fit"]
     if not fit_intervals and speaker_words and not speaker_chain_tried:
         # All-face clip with diarized speech: cut to whoever is talking on
         # multi-person wide shots (a single voice holds the face that talks,
-        # not the biggest one). Clips with content shots keep the compositor
-        # below, so slides/tweets are never cropped.
+        # not the biggest one).
         speaker_chain = build_diarized_speaker_chain(
             input_path, width, height, speaker_turns, speaker_words
         )
@@ -1523,23 +1563,24 @@ def build_vertical_filter_plan(
             return (speaker_chain, "vf")
     if not fit_intervals:
         # Static, all-face clip: add the slow Ken Burns punch-in. (The moving
-        # tracked crop and the compositor path keep the plain chain — they
-        # already have motion, and zoompan's re-timing would fight overlays.)
+        # tracked crop keeps the plain chain — it already has motion.)
         if not moving:
             zoom = kenburns_zoom_fragment(duration, fps)
             if zoom:
                 return (f"crop={crop_w}:{crop_h}:{static_x}:0,{zoom}", "vf")
         return (crop_chain, "vf")
 
-    face_intervals = [(s["start"], s["end"]) for s in plan if s["kind"] == "face"]
+    from .speaker_framing import build_crop_x_expression
+
+    try:
+        scene_cuts = exact_scene_cuts(input_path)
+    except Exception as exc:
+        logger.warning("Exact scene cuts failed (%s); using the coarse ones", exc)
+    pieces = build_fill_pieces(track, scene_cuts, duration, width, crop_w)
     logger.info(
-        "Scene-aware vertical layout: %d face shot(s), %d content shot(s)",
-        len(face_intervals), len(fit_intervals),
+        "Scene-by-scene vertical crop: %d scene(s), %d shot(s) without a face", len(scene_cuts) + 1, len(fit_intervals)
     )
-    return (
-        build_vertical_compositor_filter(crop_chain, face_intervals, fit_intervals),
-        "complex",
-    )
+    return (f"crop={crop_w}:{crop_h}:x='{build_crop_x_expression(pieces)}':y=0,{VERTICAL_SCALE_CHAIN}", "vf")
 
 
 def render_reframed_clip_ffmpeg(
@@ -1705,30 +1746,11 @@ def render_reframed_clip_ffmpeg(
         ]
         return run_ffmpeg_command(command).returncode == 0, 1080, 1920
 
-    # Default "vertical": scene-aware — tracked crop for face shots, blurred-
-    # background full-frame fit for content shots (tweets/graphs/slides).
-    video_filter, mode = build_vertical_filter_plan(
+    # Default "vertical": the crop follows the face and always fills the frame.
+    video_filter, _ = build_vertical_filter_plan(
         input_path, width, height, speaker_turns, speaker_words,
         speaker_chain_tried=speaker_chain_tried,
     )
-    if mode == "complex":
-        if subs:
-            graph = f"{video_filter};[vout]{subs}[v]"
-            map_label = "[v]"
-        else:
-            graph = video_filter
-            map_label = "[vout]"
-        command = [
-            "ffmpeg", "-y", "-i", str(input_path),
-            "-filter_complex", graph,
-            "-map", map_label, "-map", "0:a?",
-            *build_final_video_encode_args(fps=fps),
-            *audio_args,
-            "-movflags", "+faststart",
-            str(output_path),
-        ]
-        return run_ffmpeg_command(command).returncode == 0, 1080, 1920
-
     if subs:
         video_filter = f"{video_filter},{subs}"
     command = [

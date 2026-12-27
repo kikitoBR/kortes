@@ -12,7 +12,7 @@ Scope, deliberately conservative so a wrong guess never ships:
   speaker cuts. Single-face shots of a multi-camera edit keep a per-shot face
   crop.
 - Clips with content shots (no faces: slides, tweets, screen recordings) are
-  left to the scene-aware compositor in ``reframing``; the caller only asks
+  left to the scene-by-scene crop in ``reframing``; the caller only asks
   for speaker framing when its layout plan is all faces.
 - When the speaker-to-face mapping is not clearly better than the alternatives,
   the caller falls back to dominant-face tracking.

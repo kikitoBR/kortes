@@ -368,21 +368,24 @@ def test_vertical_plan_falls_back_when_speaker_mapping_fails(monkeypatch, tmp_pa
     assert "crop=606:1080:656:0" in chain  # dominant face centred at x=960
 
 
-def test_vertical_plan_keeps_compositor_for_content_shots(monkeypatch, tmp_path):
+def test_vertical_plan_fills_the_frame_in_shots_without_a_face(monkeypatch, tmp_path):
     monkeypatch.setattr(reframing, "ffprobe_duration", lambda _: 10.0)
     track = _face_track(5.0) + [(5.0 + i / 3.0, None, 0.0) for i in range(15)]
     monkeypatch.setattr(reframing, "analyze_vertical_clip", lambda *_: (track, []))
+    monkeypatch.setattr(reframing, "exact_scene_cuts", lambda *_: [5.0])
     monkeypatch.setattr(
         speaker_framing, "build_speaker_crop_chain",
         lambda *a, **k: pytest.fail("content clips must not use speaker framing"),
     )
     turns = [{"speaker": "A", "start": 0, "end": 5}, {"speaker": "B", "start": 5, "end": 10}]
 
-    _, mode = reframing.build_vertical_filter_plan(
+    chain, mode = reframing.build_vertical_filter_plan(
         tmp_path / "clip.mp4", 1920, 1080, turns, [_word(0, 1, "A")]
     )
 
-    assert mode == "complex"
+    # "Auto 9:16" never mixes in the blurred background: that is the "Fundo borrado" format.
+    assert mode == "vf"
+    assert chain.startswith("crop=606:1080:") and "blur" not in chain
 
 
 def test_short_real_shot_keeps_its_own_crop():

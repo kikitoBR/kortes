@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -24,6 +25,8 @@ from .common import logger
 PART_SECONDS = 300.0
 # Each part also hears the start of the next one, so the cut falls between two words.
 OVERLAP_SECONDS = 6.0
+# How far apart two parts may place the same word.
+SEAM_SLACK_SECONDS = 3.0
 PARALLEL_PARTS = 3
 PART_TIMEOUT_SECONDS = 600
 POLL_SECONDS = 3.0
@@ -204,7 +207,7 @@ def _between(segments: List[Dict[str, Any]], start: float, end: float) -> List[D
     """The lines with only the words whose middle is inside [start, end)."""
     kept = []
     for segment in segments:
-        words = [w for w in segment["words"] if start <= (w["start"] + w["end"]) / 2 < end]
+        words = [w for w in segment["words"] if start <= _middle(w) < end]
         if len(words) == len(segment["words"]) and words:
             kept.append(segment)
         elif words:
@@ -215,21 +218,56 @@ def _between(segments: List[Dict[str, Any]], start: float, end: float) -> List[D
     return kept
 
 
-def _seam(before: List[Dict[str, Any]], after: List[Dict[str, Any]], start: float, end: float) -> float:
-    """Where one part hands over to the next, in the stretch [start, end] both heard: the middle of the
-    longest pause. When only one of them heard words there, that one keeps the stretch."""
+def _middle(word: Dict[str, Any]) -> float:
+    return (word["start"] + word["end"]) / 2
+
+
+def _plain(word: Dict[str, Any]) -> str:
+    return "".join(c for c in word["word"].casefold() if c.isalnum())
+
+
+def _same_words(before: List[Dict[str, Any]], after: List[Dict[str, Any]], start: float, end: float) -> Optional[tuple[float, float]]:
+    """The hand-over inside the longest run of words both parts wrote, at the word whose times agree best.
+
+    A provider may squeeze the last words of a part into a few hundredths of a second: by the clock alone,
+    a sentence would then be kept from both parts.
+    """
+    ours = [w for s in before for w in s["words"] if w["end"] > start - SEAM_SLACK_SECONDS and _plain(w)]
+    theirs = [w for s in after for w in s["words"] if w["start"] < end + SEAM_SLACK_SECONDS and _plain(w)]
+    run = SequenceMatcher(None, [_plain(w) for w in ours], [_plain(w) for w in theirs], autojunk=False).find_longest_match()
+    # Two words in a row may be a coincidence, unless they were also said at the same time.
+    limit = SEAM_SLACK_SECONDS if run.size >= 3 else 0.5
+    if run.size < 2:
+        return None
+    # Between equals, the middle of the run: a part's first and last words are the least sure.
+    apart, _, mine, other = min(
+        ((round(abs(m["start"] - o["start"]), 1), abs(i - run.size // 2), m, o)
+         for i, (m, o) in enumerate(zip(ours[run.a:run.a + run.size], theirs[run.b:run.b + run.size]))),
+        key=lambda pair: pair[:2],
+    )
+    if apart > limit:
+        return None
+    return _middle(mine), _middle(other)
+
+
+def _seam(before: List[Dict[str, Any]], after: List[Dict[str, Any]], start: float, end: float) -> tuple[float, float]:
+    """Where one part hands over to the next, in the stretch [start, end] both heard: the first part keeps its
+    words before the first time, the next one its words from the second time on. At the same word when both wrote
+    it, else in the longest pause. When only one of them heard words there, that one keeps the stretch."""
     heard = [[w for s in part for w in s["words"] if w["end"] > start and w["start"] < end] for part in (before, after)]
     if not heard[0]:
-        return start
+        return start, start
     if not heard[1]:
-        return end
+        return end, end
+    same = _same_words(before, after, start, end)
+    if same:
+        return same
     words = heard[0]
     edges = [start, *(t for w in words for t in (w["start"], w["end"])), end]
     pauses = [(min(edges[i + 1], end) - max(edges[i], start), i) for i in range(0, len(edges) - 1, 2)]
     longest, i = max(pauses, key=lambda pause: pause[0])
-    if longest <= 0:
-        return (start + end) / 2
-    return (max(edges[i], start) + min(edges[i + 1], end)) / 2
+    middle = (start + end) / 2 if longest <= 0 else (max(edges[i], start) + min(edges[i + 1], end)) / 2
+    return middle, middle
 
 
 def transcribe(
@@ -323,8 +361,10 @@ def transcribe(
     for index in range(count):
         last = index == count - 1
         boundary = (index + 1) * PART_SECONDS
-        end = float("inf") if last else _seam(done[index], done[index + 1], boundary, boundary + OVERLAP_SECONDS)
+        end, following = (
+            (float("inf"), 0.0) if last else _seam(done[index], done[index + 1], boundary, boundary + OVERLAP_SECONDS)
+        )
         segments.extend(_between(done[index], begin, end))
-        begin = end
+        begin = following
     logger.info("Kortes transcription: %d parts, %d of them on this PC", count, len(on_pc))
     return {"segments": segments, "text": " ".join(s["text"].strip() for s in segments), "language": language}

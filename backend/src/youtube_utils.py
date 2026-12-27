@@ -37,6 +37,12 @@ YOUTUBE_BOT_CHECK_MESSAGE = (
     "provavelmente expiraram: exporte cookies novos e atualize o arquivo de "
     "YTDLP_COOKIES_FILE, ou envie o arquivo do vídeo."
 )
+# The person at the PC has no server nor cookies file to look after.
+YOUTUBE_BOT_CHECK_DESKTOP_MESSAGE = (
+    "O YouTube não liberou este vídeo agora: ele está pedindo uma confirmação de que não é um robô para a "
+    "sua internet. Isso pode passar em algumas horas. Se você usa VPN, desligue e tente de novo. Para cortar "
+    "já, baixe o vídeo e use o botão Enviar."
+)
 _BOT_CHECK_MARKERS = ("sign in to confirm", "not a bot", "--cookies")
 _BOT_CHECK_MEMORY_SECONDS = 3600
 _recent_bot_checks: Dict[str, float] = {}
@@ -55,6 +61,10 @@ def _note_bot_check(video_id: Optional[str], error: Any) -> None:
             "YouTube bot check for %s; refresh the cookies file (YTDLP_COOKIES_FILE)",
             video_id,
         )
+
+
+def youtube_bot_check_message() -> str:
+    return YOUTUBE_BOT_CHECK_DESKTOP_MESSAGE if get_config().desktop else YOUTUBE_BOT_CHECK_MESSAGE
 
 
 def youtube_blocked_by_bot_check(url: str) -> bool:
@@ -511,13 +521,15 @@ def _fetch_video_info_with_youtube_data_api(url: str) -> Dict[str, Any]:
             timeout=(10, 30),
         )
         response.raise_for_status()
-    except requests.exceptions.HTTPError as exc:
+    except requests.exceptions.RequestException as exc:
         if exc.response is not None and exc.response.status_code == 403:
             logger.warning(
                 "YouTube Data API returned 403 Forbidden for %s (check if YouTube Data API v3 is enabled for your API key).",
                 video_id,
             )
-        raise
+        # The error's own text has the request's address, with the API key in it.
+        status = exc.response.status_code if exc.response is not None else type(exc).__name__
+        raise ValueError(f"YouTube Data API refused the request ({status})") from None
     payload = response.json()
     items = payload.get("items") or []
     if not items:

@@ -37,9 +37,9 @@ from ...workers.job_queue import JobQueue
 from ...workers.progress import ProgressTracker
 from ...config import get_config
 from ...youtube_utils import (
-    YOUTUBE_BOT_CHECK_MESSAGE,
     async_get_youtube_video_info,
     youtube_blocked_by_bot_check,
+    youtube_bot_check_message,
 )
 from ...font_registry import is_font_accessible
 from ...clip_cleanup import (
@@ -75,7 +75,7 @@ async def _preflight_youtube_source(url: str, duration_limit: int) -> Dict[str, 
                 status_code=503,
                 detail={
                     "code": "YOUTUBE_BOT_CHECK",
-                    "message": f"{YOUTUBE_BOT_CHECK_MESSAGE} Nenhuma geração foi usada.",
+                    "message": f"{youtube_bot_check_message()} {'Nenhum corte foi usado.' if get_config().desktop else 'Nenhuma geração foi usada.'}",
                 },
             ) from None
         raise HTTPException(

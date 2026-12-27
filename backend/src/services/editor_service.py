@@ -393,10 +393,10 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
             prepared = True
     except Exception:
         logging.getLogger(__name__).exception("Editor preparation failed")
-        from ..youtube_utils import YOUTUBE_BOT_CHECK_MESSAGE, youtube_blocked_by_bot_check
+        from ..youtube_utils import youtube_blocked_by_bot_check, youtube_bot_check_message
 
         error = (
-            YOUTUBE_BOT_CHECK_MESSAGE
+            youtube_bot_check_message()
             if source_url and youtube_blocked_by_bot_check(source_url)
             else "Não foi possível preparar o vídeo original. Confira se ele está disponível e tente de novo."
         )

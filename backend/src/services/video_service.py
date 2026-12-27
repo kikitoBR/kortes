@@ -13,13 +13,13 @@ import uuid
 
 from ..utils.async_helpers import run_in_thread
 from ..youtube_utils import (
-    YOUTUBE_BOT_CHECK_MESSAGE,
     async_download_youtube_video,
     async_get_youtube_video_info,
     async_get_youtube_video_title,
     cleanup_downloaded_files,
     get_youtube_video_id,
     youtube_blocked_by_bot_check,
+    youtube_bot_check_message,
 )
 from ..video_utils import (
     get_video_transcript,
@@ -640,7 +640,7 @@ class VideoService:
                     video_path = await VideoService.download_video(url, task_id=task_id)
                 if not video_path:
                     if youtube_blocked_by_bot_check(url):
-                        raise Exception(YOUTUBE_BOT_CHECK_MESSAGE)
+                        raise Exception(youtube_bot_check_message())
                     raise Exception("Não foi possível baixar o vídeo")
             else:
                 video_path = (

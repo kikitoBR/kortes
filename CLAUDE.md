@@ -246,7 +246,7 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   `error` in `/clips/settle` → `cut_jobs.error`), shown in Painel → Clientes. Free cuts held by a video that gave no
   answer yet (`accounts.heldClips`) do not put a customer in "Grátis acabou".
 - Loading states use the animated Kortes scissors (`components/kortes-loader.tsx`, CSS `.kortes-loader` in
-  `globals.css`; the Electron splash has its own copy in `desktop/src/main.js`). "Novidades" stays in the sidebar
+  `globals.css`; the Electron splash has its own copy in `desktop/src/splash.js`). "Novidades" stays in the sidebar
   even with no announcements.
 - **Try it:** `docker compose -p kortes-desktop -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
   postgres redis backend worker frontend` → http://localhost:3207 (own containers, ports, network and volumes).

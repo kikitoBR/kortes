@@ -32,7 +32,7 @@ export default async function ThanksPage() {
             <li>
               <b>Baixe e instale o Kortes</b>
               <span>O programa é para Windows. Se você estiver no celular, abra esta página no computador.</span>
-              <div className="thanks-download"><DownloadButton href={release.url} meta={meta} /></div>
+              <div className="thanks-download"><DownloadButton meta={meta} /></div>
             </li>
             <li>
               <b>Entre com o e-mail da compra</b>

@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
  * the same button sends the site to the person's PC instead (share sheet, or
  * the link copied to paste on the computer).
  */
-export function DownloadButton({ href, meta }: { href: string; meta?: string }) {
+export function DownloadButton({ meta }: { meta?: string }) {
   const [phone, setPhone] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -45,7 +45,7 @@ export function DownloadButton({ href, meta }: { href: string; meta?: string }) 
   }
   return (
     <div className="lp-dl">
-      <a className="lp-btn" href={href} data-ev="download">
+      <a className="lp-btn" href="/baixar" data-ev="download">
         <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden><path d="M3 5.5 10.5 4.4v7.1H3zm8.5-1.2L21 3v8.5h-9.5zM3 12.5h7.5v7.1L3 18.5zm8.5 0H21V21l-9.5-1.3z" fill="currentColor" /></svg>
         Baixar para Windows
       </a>

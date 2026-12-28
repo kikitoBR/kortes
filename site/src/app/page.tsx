@@ -242,7 +242,7 @@ export default async function Home() {
       <section id="baixar" className="lp-section lp-final">
         <Scissors size={72} className="lp-final-mark" />
         <h2 className="lp-h2">Corte a live <span>enquanto ela acontece.</span></h2>
-        <DownloadButton href={release.url} meta={meta} />
+        <DownloadButton meta={meta} />
       </section>
 
       <footer className="lp-footer">

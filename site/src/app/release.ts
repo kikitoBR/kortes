@@ -1,12 +1,12 @@
-// The newest Kortes installer, so "Baixar" downloads it in one click and shows its
-// version and size. Installers live in the public kikitoBR/kortes-releases (the
-// code repo is private). Refreshed hourly; if GitHub does not answer, the button
-// opens the releases page instead.
+// The newest Kortes installer. Installers live in the public kikitoBR/kortes-releases
+// (the code repo is private). The version and size written under the button are
+// refreshed hourly; the button itself goes to /baixar, which looks at the moment of
+// the click. If GitHub does not answer, it opens the releases page instead.
 
 const REPO = "kikitoBR/kortes-releases";
 const RELEASES = `https://github.com/${REPO}/releases/latest`;
 
-export type Release = { url: string; version: string | null; sizeMb: number | null };
+export type Release = { version: string | null; sizeMb: number | null };
 
 export async function latestRelease(): Promise<Release> {
   try {
@@ -17,16 +17,30 @@ export async function latestRelease(): Promise<Release> {
     if (!response.ok) throw new Error(String(response.status));
     const data = (await response.json()) as {
       tag_name?: string;
-      assets?: { name: string; size: number; browser_download_url: string }[];
+      assets?: { name: string; size: number }[];
     };
     const exe = data.assets?.find((asset) => /^KortesSetup-.*\.exe$/.test(asset.name));
     if (!exe) throw new Error("no installer");
     return {
-      url: exe.browser_download_url,
       version: data.tag_name?.replace(/^v/, "") ?? null,
       sizeMb: Math.round(exe.size / 1024 / 1024),
     };
   } catch {
-    return { url: RELEASES, version: null, sizeMb: null };
+    return { version: null, sizeMb: null };
   }
+}
+
+/** Where to download the newest installer from, read now from the file the app itself updates by
+ * (it has no request limit, unlike GitHub's API). */
+export async function newestInstaller(): Promise<string> {
+  try {
+    const response = await fetch(`${RELEASES}/download/latest.yml`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    const text = response.ok ? await response.text() : "";
+    const version = /^version: (\d+\.\d+\.\d+)\s*$/m.exec(text)?.[1];
+    const file = /^path: (KortesSetup-[\d.]+\.exe)\s*$/m.exec(text)?.[1];
+    if (version && file) return `https://github.com/${REPO}/releases/download/v${version}/${file}`;
+  } catch {
+    // GitHub did not answer
+  }
+  return RELEASES;
 }

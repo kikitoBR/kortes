@@ -1,5 +1,6 @@
 """Kortes Desktop: license and AssemblyAI checks, device id, Whisper fallback, routes."""
 
+import asyncio
 from pathlib import Path
 
 import httpx
@@ -253,3 +254,39 @@ def test_the_site_url_defaults_to_kortes(monkeypatch):
     monkeypatch.delenv("KORTES_SITE_URL", raising=False)
 
     assert make_config(monkeypatch).kortes_site_url == "https://kortes.com.br"
+
+
+@pytest.mark.asyncio
+async def test_the_setup_asks_the_internet_everything_at_once(monkeypatch):
+    # One after the other, three normal answers took over 3 s, and the opening waited for them.
+    from types import SimpleNamespace
+
+    from src.api.routes import desktop as routes
+
+    everyone = asyncio.Barrier(3)
+
+    async def signed_in(*_args):
+        return "user"
+
+    async def license_state(_config):
+        await everyone.wait()
+        return {"configured": True, "info": {"status": "active"}}
+
+    async def account_state(_db):
+        await everyone.wait()
+        return {"signed_in": True, "plan": "pro"}
+
+    async def in_thread(_function, _config):
+        await everyone.wait()
+        return True
+
+    monkeypatch.setattr(routes, "get_config", lambda: SimpleNamespace(assembly_ai_api_key="", transcription_fallback="whisper"))
+    monkeypatch.setattr(routes, "resolve_authenticated_user_id", signed_in)
+    monkeypatch.setattr(routes, "_license_state", license_state)
+    monkeypatch.setattr(routes, "_account_state", account_state)
+    monkeypatch.setattr(routes, "run_in_thread", in_thread)
+
+    answer = await asyncio.wait_for(routes.get_setup(None, None), timeout=2)
+
+    assert answer["ready"] and answer["included_transcription"]
+    assert answer["account"]["plan"] == "pro" and answer["license"]["info"]["status"] == "active"

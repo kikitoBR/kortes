@@ -223,14 +223,20 @@ async function start() {
     await mainWindow.loadURL(url);
   } catch (error) {
     log(`Falha ao iniciar: ${error.stack || error.message}`);
-    await dialog.showMessageBox(mainWindow, {
+    // A version that does not open must still be able to receive the one that fixes it.
+    setupUpdates();
+    const { response } = await dialog.showMessageBox(mainWindow, {
       type: "error",
+      buttons: ["Tentar de novo", "Fechar"],
+      defaultId: 0,
+      cancelId: 1,
       title: "Não foi possível abrir o Kortes",
       message: error.message,
       detail: `Os detalhes estão em ${paths.logsDir}`,
     });
     quitting = true;
     await services.stop();
+    if (response === 0) app.relaunch();
     app.quit();
     return;
   }

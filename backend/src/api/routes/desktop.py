@@ -1,5 +1,6 @@
 """Kortes Desktop setup: the license and the AssemblyAI key (only in the desktop edition)."""
 
+import asyncio
 import logging
 import os
 import re
@@ -70,28 +71,36 @@ async def get_setup(request: Request, db: AsyncSession = Depends(get_db)):
     """What is configured. The license is checked live, so the page shows its real state."""
     config = get_config()
     await resolve_authenticated_user_id(request, db, config)
-    license_state: dict = {"configured": bool(config.openai_api_key)}
-    if config.openai_api_key:
-        try:
-            info = await check_license(config.openai_api_key, config.license_server_url)
-            license_state["info"] = _license_payload(info)
-        except SetupError as exc:
-            license_state["error"] = {"code": exc.code, "message": exc.message}
     assemblyai_configured = bool(config.assembly_ai_api_key)
-    account = await _account_state(db)
+    # Three questions to the internet, asked together: one after the other they took over 3 s.
+    license_state, account, included = await asyncio.gather(
+        _license_state(config),
+        _account_state(db),
+        run_in_thread(cloud_transcription.available, config),
+    )
     return {
         "account": account,
         "license": license_state,
         "assemblyai": {"configured": assemblyai_configured},
         "transcription": "assemblyai" if assemblyai_configured else "whisper",
         # Included transcription (the Kortes site); local_transcription: the customer keeps the audio on the PC.
-        "included_transcription": await run_in_thread(cloud_transcription.available, config),
+        "included_transcription": included,
         "local_transcription": get_cached_setting(cloud_transcription.LOCAL_ONLY_SETTING) == "1",
         "whisper_fallback": config.transcription_fallback == "whisper",
         # Signed in (the license comes with the account); a license typed by hand
         # before accounts existed still works.
         "ready": bool(account.get("signed_in")) or license_state.get("info") is not None,
     }
+
+
+async def _license_state(config) -> dict:
+    state: dict = {"configured": bool(config.openai_api_key)}
+    if config.openai_api_key:
+        try:
+            state["info"] = _license_payload(await check_license(config.openai_api_key, config.license_server_url))
+        except SetupError as exc:
+            state["error"] = {"code": exc.code, "message": exc.message}
+    return state
 
 
 async def _account_state(db: AsyncSession) -> dict:

@@ -63,14 +63,14 @@ function waitFor(check, { timeoutMs, label }) {
   });
 }
 
-function httpOk(url) {
+function httpOk(url, patienceMs = 10000) {
   return new Promise((resolve) => {
     const request = http.get(url, (response) => {
       response.resume();
       resolve(response.statusCode >= 200 && response.statusCode < 500);
     });
     request.on("error", () => resolve(false));
-    request.setTimeout(3000, () => {
+    request.setTimeout(patienceMs, () => {
       request.destroy();
       resolve(false);
     });
@@ -215,7 +215,9 @@ class Services {
         APP_SETTINGS_ENCRYPTION_KEY: secrets.settingsKey,
       },
     });
-    await waitFor(() => httpOk(`${this.url}/api/desktop/setup`), { timeoutMs: 120000, label: "A interface" });
+    // Goes through the page's server, its session and the backend, all on this PC. Never a route that asks the
+    // internet something: /desktop/setup did, and with an account a slow answer kept Kortes from opening (1.0.22).
+    await waitFor(() => httpOk(`${this.url}/api/desktop/version`), { timeoutMs: 120000, label: "A interface" });
     this.saveOpening(modules());
     this.status({ message: "Tudo pronto", at: AT.done, until: AT.done });
     return this.url;

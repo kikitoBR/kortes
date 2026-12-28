@@ -217,6 +217,9 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   modules (6-16 s), so `src/desktop_boot.py` prints how many are in and `services.js` (`followBoot`) turns that into the
   percentage, against the count of the last opening (`opening.json` in the data folder). The first opening of an install
   or of a version says it may take a little longer.
+  Kortes opens when `/api/desktop/version` answers, which stays on this PC: never wait there for a route that asks the
+  internet something (`/desktop/setup` did, and 1.0.22 did not open for whoever had an account). Test the opening with an
+  account signed in and a slow site.
 - **Releases:** the code repo (kikitoBR/kortes) is private; a `v*` tag builds the installer in Actions and publishes
   it to the public **kikitoBR/kortes-releases** (secret `RELEASES_TOKEN`: fine-grained token, Contents read/write on
   that repo). electron-updater (`desktop/package.json` `build.publish`) and the site's download button

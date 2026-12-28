@@ -329,6 +329,8 @@ def cluster_face_positions(
         for sample_index, (_, faces) in enumerate(in_wide)
         for x, y, w, h in faces
     )
+    if not points:  # a scene with nobody in it (a logo, a landscape)
+        return []
     groups: List[List[Tuple[float, float, float, float, int]]] = [[points[0]]]
     for point in points[1:]:
         if point[0] - groups[-1][-1][0] > crop_w * 0.25:

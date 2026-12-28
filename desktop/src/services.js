@@ -107,11 +107,17 @@ function loadSecrets(dataDir) {
   }
 }
 
+// How many modules the backend loads until it is ready (backend/src/desktop_boot.py); each opening keeps its own count.
+const BOOT_MODULES = 3400;
+// Where the opening's bar is when each part starts, from times measured on a PC: the backend is most of the wait.
+const AT = { database: 3, queue: 12, backend: 15, answer: 86, frontend: 89, done: 100 };
+
 class Services {
   /**
    * @param {object} layout  paths from paths.js
    * @param {(line: string) => void} log
-   * @param {(message: string) => void} status  what the splash screen shows
+   * @param {(step: {message?: string, at: number, until: number, note?: string}) => void} status
+   *   what the splash screen shows
    */
   constructor(layout, log, status) {
     this.layout = layout;
@@ -157,24 +163,27 @@ class Services {
       frontend: await freePort(),
     };
 
-    this.status("Preparando o banco de dados…");
+    const note = this.firstTimeNote();
+    this.status({ message: "Preparando o banco de dados…", at: AT.database, until: AT.queue, note });
     await this.startPostgres(secrets);
-    this.status("Preparando a fila de trabalho…");
+    this.status({ message: "Preparando a fila de trabalho…", at: AT.queue, until: AT.backend });
     this.startRedis(secrets);
     await waitFor(() => portOpen(this.ports.redis), { timeoutMs: 20000, label: "Redis" });
 
     const env = this.backendEnv(secrets);
-    this.status("Ligando o Kortes…");
-    this.spawnService(
+    this.status({ message: "Ligando o Kortes…", at: AT.backend, until: AT.backend + 3 });
+    const backend = this.spawnService(
       "backend",
       layout.python,
-      ["-m", "uvicorn", "src.main:app", "--host", "127.0.0.1", "--port", String(this.ports.backend)],
+      ["-m", "src.desktop_boot", "--port", String(this.ports.backend)],
       { env, cwd: layout.backendDir },
     );
+    const modules = this.followBoot(backend);
     await waitFor(() => httpOk(`http://127.0.0.1:${this.ports.backend}/health`), {
       timeoutMs: 180000,
       label: "O backend",
     });
+    this.status({ message: "Abrindo a tela…", at: AT.frontend, until: AT.done - 1 });
     // After the backend: it applies the database migrations the worker's jobs need.
     this.spawnService(
       "worker",
@@ -207,7 +216,62 @@ class Services {
       },
     });
     await waitFor(() => httpOk(`${this.url}/api/desktop/setup`), { timeoutMs: 120000, label: "A interface" });
+    this.saveOpening(modules());
+    this.status({ message: "Tudo pronto", at: AT.done, until: AT.done });
     return this.url;
+  }
+
+  get openingFile() {
+    return path.join(this.layout.dataDir, "opening.json");
+  }
+
+  /** {version, modules} of the last opening that got to the end ({} when there is none). */
+  lastOpening() {
+    try {
+      return JSON.parse(fs.readFileSync(this.openingFile, "utf8")) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveOpening(modules) {
+    const version = require("electron").app.getVersion();
+    try {
+      fs.writeFileSync(this.openingFile, JSON.stringify({ version, modules }));
+    } catch (error) {
+      this.log(`Abertura não registrada: ${error.message}`);
+    }
+  }
+
+  /** The first opening of an install or of a new version is slower: Windows checks every new file. */
+  firstTimeNote() {
+    if (this.lastOpening().version === require("electron").app.getVersion()) return "";
+    return fs.existsSync(path.join(this.layout.dataDir, ".database-ready"))
+      ? "É a primeira vez que esta versão abre, então pode demorar um pouquinho. Nas próximas é mais rápido."
+      : "Na primeira vez pode demorar um pouquinho. Nas próximas é mais rápido.";
+  }
+
+  /** Moves the bar with what the backend says it has loaded; returns how many modules it had when ready. */
+  followBoot(child) {
+    const expected = this.lastOpening().modules || BOOT_MODULES;
+    let count = 0;
+    let rest = "";
+    child.stdout.on("data", (data) => {
+      if (rest === null) return;
+      const lines = (rest + data).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        const found = /^kortes-boot (\d+)( ready)?/.exec(line);
+        if (!found) continue;
+        count = Number(found[1]);
+        const share = found[2] ? 1 : Math.min(1, count / expected);
+        const at = AT.backend + (AT.answer - AT.backend) * share;
+        this.status({ at, until: Math.min(at + 3, found[2] ? AT.frontend : AT.answer) });
+        if (found[2]) rest = null;
+        if (rest === null) break;
+      }
+    });
+    return () => count || BOOT_MODULES;
   }
 
   get url() {
@@ -258,7 +322,7 @@ class Services {
     const pgData = layout.postgresDataDir;
     const fresh = !fs.existsSync(path.join(pgData, "PG_VERSION"));
     if (fresh) {
-      this.status("Criando o banco de dados (só na primeira vez)…");
+      this.status({ message: "Criando o banco de dados…", at: AT.database, until: AT.queue });
       const pwFile = path.join(layout.dataDir, ".pgpass-init");
       fs.writeFileSync(pwFile, secrets.postgresPassword);
       try {
@@ -276,7 +340,7 @@ class Services {
     if (fs.existsSync(path.join(pgData, "postmaster.pid"))) {
       const running = await run(bin("pg_ctl"), ["status", "-D", pgData]).then(() => true, () => false);
       if (running) {
-        this.status("Fechando o banco da sessão anterior…");
+        this.status({ message: "Fechando o banco da sessão anterior…", at: AT.database, until: AT.queue });
         this.log("Postgres da sessão anterior ainda rodando; parando");
         try {
           await run(bin("pg_ctl"), ["stop", "-D", pgData, "-m", "fast", "-w", "-t", "30"]);
@@ -295,7 +359,7 @@ class Services {
     // Written only once the schema is in: a first run cut short starts the database over.
     const ready = path.join(layout.dataDir, ".database-ready");
     if (!fs.existsSync(ready)) {
-      this.status("Criando o banco de dados (só na primeira vez)…");
+      this.status({ message: "Criando o banco de dados…", at: AT.database, until: AT.queue });
       const env = { ...process.env, PGPASSWORD: secrets.postgresPassword };
       const psql = (args) => run(bin("psql"), ["-h", "127.0.0.1", "-p", String(this.ports.postgres), "-U", "kortes", ...args], { env });
       await psql(["-d", "postgres", "-c", "DROP DATABASE IF EXISTS kortes"]);

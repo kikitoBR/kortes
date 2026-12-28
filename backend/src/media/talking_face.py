@@ -22,10 +22,10 @@ import numpy as np
 from .common import logger
 from .ffmpeg import round_to_even
 from .speaker_framing import (
+    CLUSTER_MIN_SUPPORT,
     LIP_PROC_WIDTH,
     WIDE_SHOT_MIN_SECONDS,
     analyze_speaker_clip,
-    cluster_face_positions,
     shot_trajectory_pieces,
 )
 
@@ -53,8 +53,11 @@ TURN_SLACK_SECONDS = 0.6
 # Smaller than this (in the 1280 px wide picture) nobody can tell a mouth.
 MIN_FACE_PIXELS = 16
 LOOK_BINS = (6, 8, 8)
+# How far a face goes between two looks (0.3 s), in crop widths, on top of what the whole picture moved.
+SAME_FACE_REACH = 0.25
 
 Piece = Tuple[float, float, float, float]
+Face = Tuple[float, float, float, float]
 Shot = Tuple[float, float]
 
 
@@ -120,33 +123,82 @@ def _read_sound(input_path: Path) -> np.ndarray:
     return np.frombuffer(result.stdout[: len(result.stdout) // 2 * 2], dtype=np.int16)
 
 
-def _face_path(
-    samples: Sequence[Tuple[float, List[Tuple[float, float, float, float]]]],
-    shot: Shot, person: Dict[str, float], crop_w: int, scale: float,
-) -> Tuple[np.ndarray, np.ndarray]:
+def people_in_scene(
+    samples: Sequence[Tuple[float, List[Face]]], shot: Shot, crop_w: int,
+) -> List[Dict[str, Any]]:
+    """Everyone in a scene, left to right, each followed from look to look: {cx, cy, w, h, support, faces: {t: box}}.
+
+    A camera held in the hand swings, and over a whole scene one person passes where another one was: grouping the
+    faces by their place on the screen made two people one.
+    """
+    looks = [(t, faces) for t, faces in samples if shot[0] + 0.05 <= t < shot[1] - 0.05]
+    tracks: List[Dict[str, Any]] = []
+    swing = 0.0
+    for t, faces in looks:
+        # The same head found twice (or a face printed on its shirt): the bigger box stays.
+        alone: List[Face] = []
+        for face in sorted(faces, key=lambda f: -f[2] * f[3]):
+            if all(
+                abs(_middle(face)[0] - _middle(o)[0]) > 0.6 * o[2] or abs(_middle(face)[1] - _middle(o)[1]) > 0.9 * o[3]
+                for o in alone
+            ):
+                alone.append(face)
+        reach = crop_w * SAME_FACE_REACH
+        free, moves = set(range(len(tracks))), []
+        # What the picture as a whole moved is read from the people who are certain, then helps with the others.
+        pairs = sorted(
+            (_distance(track["last"], face, swing), i, j)
+            for i, track in enumerate(tracks) for j, face in enumerate(alone)
+        )
+        taken: Dict[int, int] = {}
+        for distance, i, j in pairs:
+            if distance <= reach and i in free and j not in taken:
+                free.discard(i)
+                taken[j] = i
+                moves.append(_middle(alone[j])[0] - _middle(tracks[i]["last"])[0])
+        swing = float(np.median(moves)) if moves else 0.0
+        for i in free:  # out of sight: they went along with the picture
+            x, y, w, h = tracks[i]["last"]
+            tracks[i]["last"] = (x + swing, y, w, h)
+        for j, face in enumerate(alone):
+            if j not in taken:
+                taken[j] = len(tracks)
+                tracks.append({"faces": {}})
+            tracks[taken[j]]["last"] = face
+            tracks[taken[j]]["faces"][t] = face
+    people = []
+    for track in tracks:
+        support = len(track["faces"]) / len(looks)
+        if support >= CLUSTER_MIN_SUPPORT:
+            x, y, w, h = np.median([(*_middle(face), face[2], face[3]) for face in track["faces"].values()], axis=0)
+            people.append({
+                "cx": float(x), "cy": float(y), "w": float(w), "h": float(h),
+                "support": support, "faces": track["faces"],
+            })
+    return sorted(people, key=lambda person: person["cx"])
+
+
+def _middle(face: Face) -> Tuple[float, float]:
+    return face[0] + face[2] / 2, face[1] + face[3] / 2
+
+
+def _distance(last: Face, face: Face, swing: float) -> float:
+    """How far a face is from where it was last seen, whether the camera kept its swing or stopped."""
+    (x0, y0), (x1, y1) = _middle(last), _middle(face)
+    return min(abs(x1 - x0), abs(x1 - x0 - swing)) + 0.5 * abs(y1 - y0)
+
+
+def _face_path(person: Dict[str, Any], scale: float) -> Tuple[np.ndarray, np.ndarray]:
     """Where one face is during its scene: times and (centre x, centre y, half side), without single jumps."""
-    times, boxes = [], []
-    for t, faces in samples:
-        if not shot[0] <= t < shot[1]:
-            continue
-        near = [face for face in faces if abs(face[0] + face[2] / 2 - person["cx"]) <= crop_w * 0.25]
-        if near:
-            x, y, w, h = min(
-                near, key=lambda f: abs(f[0] + f[2] / 2 - person["cx"]) + abs(f[1] + f[3] / 2 - person["cy"])
-            )
-            times.append(t)
-            boxes.append((x + w / 2, y + h / 2, max(w, h) / 2))
-    if not times:
-        times, boxes = [shot[0]], [(person["cx"], person["cy"], max(person["w"], person["h"]) / 2)]
-    path = np.array(boxes) * scale
+    faces = sorted(person["faces"].items())
+    path = np.array([(*_middle(face), max(face[2], face[3]) / 2) for _, face in faces]) * scale
     steady = np.stack([np.median(path[max(0, i - 1):i + 2], axis=0) for i in range(len(path))])
-    return np.array(times), steady
+    return np.array([t for t, _ in faces]), steady
 
 
 def talking_scores(
-    input_path: Path, width: int, height: int, crop_w: int,
-    face_samples: Sequence[Tuple[float, List[Tuple[float, float, float, float]]]],
-    people: Dict[Shot, List[Dict[str, float]]],
+    input_path: Path, width: int, height: int,
+    people: Dict[Shot, List[Dict[str, Any]]],
 ) -> Tuple[Dict[Shot, np.ndarray], Dict[Shot, List[np.ndarray]]]:
     """How likely each face is to be talking in each picture of its scene, {scene: (pictures, faces)} (above 0 =
     talking), and the colours of each person (hair, skin, clothes) to know them in another angle."""
@@ -158,10 +210,7 @@ def talking_scores(
     proc_w = round_to_even(min(LIP_PROC_WIDTH, width))
     proc_h = round_to_even(max(2, int(round(proc_w * height / width))))
     scale = proc_w / float(width)
-    paths = {
-        shot: [_face_path(face_samples, shot, person, crop_w, scale) for person in group]
-        for shot, group in people.items()
-    }
+    paths = {shot: [_face_path(person, scale) for person in group] for shot, group in people.items()}
     looks = {shot: [np.zeros(LOOK_BINS, dtype=np.float32) for _ in group] for shot, group in people.items()}
     scores: Dict[Shot, List[np.ndarray]] = {shot: [] for shot in people}
     pictures: List[np.ndarray] = []
@@ -205,8 +254,9 @@ def talking_scores(
                 frame = planes[:proc_w * proc_h].reshape(proc_h, proc_w)
                 pictures.append(np.stack([_face_picture(frame, times, path, t) for times, path in paths[shot]]))
                 if index % FPS == FPS // 2:
-                    for look, person in zip(looks[shot], people[shot]):
-                        look += _colours(planes, proc_w, proc_h, *(person[k] * scale for k in ("cx", "cy", "w", "h")))
+                    for look, person, (times, path) in zip(looks[shot], people[shot], paths[shot]):
+                        x, y = (float(np.interp(t, times, path[:, i])) for i in range(2))
+                        look += _colours(planes, proc_w, proc_h, x, y, person["w"] * scale, person["h"] * scale)
             index += 1
         if pictures:
             read(current, index - len(pictures))
@@ -320,17 +370,16 @@ def _best_path(
     return [(shot, frame, face) for (shot, frame), face in zip(steps, faces)]
 
 
-def crop_centre(group: Sequence[Dict[str, float]], face: int, crop_w: int) -> float:
-    """Where to centre the crop: on the face, or between it and a neighbour that would be cut in half."""
+def crop_centre(group: Sequence[Dict[str, Any]], face: int, crop_w: int) -> float:
+    """Where to centre the crop: on the face, or as little to the side as shows whole a neighbour the edge would cut."""
     who = group[face]
-    near = [
-        other for i, other in enumerate(group)
-        if i != face and abs(other["cx"] - who["cx"]) + 0.8 * (other["w"] + who["w"]) <= crop_w
-    ]
-    if not near:
-        return who["cx"]
-    other = min(near, key=lambda o: abs(o["cx"] - who["cx"]))
-    return (who["cx"] + other["cx"]) / 2
+    cut = []
+    for i, other in enumerate(group):
+        away = abs(other["cx"] - who["cx"])
+        if i != face and away - other["w"] / 2 < crop_w / 2 < away + 0.7 * other["w"]:
+            cut.append((away + 0.7 * other["w"] - crop_w / 2) * (1 if other["cx"] > who["cx"] else -1))
+    # Cut on both sides: moving to one would only cut the other more.
+    return who["cx"] + (cut[0] if len(cut) == 1 else 0.0)
 
 
 def talking_face_pieces(
@@ -352,17 +401,16 @@ def talking_face_pieces(
     samples = analysis["face_samples"]
     shots = scenes(scene_cuts, duration)
     smallest = MIN_FACE_PIXELS * width / min(LIP_PROC_WIDTH, width)
-    people: Dict[Shot, List[Dict[str, float]]] = {}
+    people: Dict[Shot, List[Dict[str, Any]]] = {}
     for shot in shots:
         if shot[1] - shot[0] >= WIDE_SHOT_MIN_SECONDS:
-            # Samples right on a cut may belong to either scene.
-            group = cluster_face_positions(samples, [(shot[0] + 0.05, shot[1] - 0.05)], crop_w)
+            group = people_in_scene(samples, shot, crop_w)
             # Faces too small to read: leave the scene to the caller's own framing.
             if len(group) >= 2 and max(person["w"] for person in group) >= smallest:
                 people[shot] = group
     if not people:
         return {}
-    scores, looks = talking_scores(input_path, width, height, crop_w, samples, people)
+    scores, looks = talking_scores(input_path, width, height, people)
     path = follow_talker(shots, scores, looks, turns or (), labelled=bool(words))
 
     max_x = float(max(0, width - crop_w))
@@ -373,12 +421,11 @@ def talking_face_pieces(
         pieces: List[Piece] = []
         for start, end, face in parts:
             shift = crop_centre(group, face, crop_w) - group[face]["cx"]
-            near = [
-                x + w / 2 for t, faces in samples if start <= t < end
-                for x, _, w, _ in faces if abs(x + w / 2 - group[face]["cx"]) <= crop_w * 0.25
-            ]
+            seen = group[face]["faces"]
+            near = [_middle(box)[0] for t, box in seen.items() if start <= t < end]
             centre = float(np.median(near)) if near else group[face]["cx"]
-            moving = shot_trajectory_pieces(samples, (start, end), width, height, crop_w, follow_cx=centre)
+            alone = [(t, [seen[t]] if t in seen else []) for t, _ in samples]
+            moving = shot_trajectory_pieces(alone, (start, end), width, height, crop_w)
             still = min(max(centre - crop_w / 2, 0.0), max_x)
             for t0, t1, x0, x1 in moving or [(start, end, still, still)]:
                 pieces.append((t0, t1, min(max(x0 + shift, 0.0), max_x), min(max(x1 + shift, 0.0), max_x)))

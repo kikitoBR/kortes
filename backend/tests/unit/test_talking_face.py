@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from src.media import reframing, talking_face
-from src.media.talking_face import FPS, crop_centre, follow_talker, scenes, sound_features
+from src.media.talking_face import FPS, crop_centre, follow_talker, people_in_scene, scenes, sound_features
 
 CROP = 606
 LEFT = {"cx": 500.0, "cy": 300.0, "w": 180.0, "h": 180.0}
@@ -101,10 +101,9 @@ def two_faces(tmp_path):
              *audio, "-pix_fmt", "yuv420p", "-shortest", str(path)],
             check=True,
         )
-        left, right = ({"cx": x, "cy": 180.0, "w": 80.0, "h": 90.0} for x in (160.0, 480.0))
         samples = [(i * 0.3, [(120.0, 135.0, 80.0, 90.0), (440.0, 135.0, 80.0, 90.0)]) for i in range(7)]
         shots = [(0.0, 0.9), (0.9, 2.0)]
-        return talking_face.talking_scores(path, 640, 360, 202, samples, {shot: [left, right] for shot in shots})
+        return talking_face.talking_scores(path, 640, 360, {s: people_in_scene(samples, s, 202) for s in shots})
     return make
 
 
@@ -120,10 +119,52 @@ def test_a_clip_without_sound_is_left_to_the_other_framings(two_faces):
     assert two_faces(sound=False) == ({}, {})
 
 
-def test_a_close_neighbour_is_framed_whole_and_a_far_one_left_out():
-    near = {**LEFT, "cx": 780.0}
-    assert crop_centre([LEFT, near], 0, CROP) == 640.0
-    assert crop_centre([LEFT, RIGHT], 0, CROP) == 500.0
+def test_a_scene_with_nobody_in_it_does_not_stop_the_others(tmp_path):
+    # A channel's logo between two parts of an interview: the camera still follows who talks in the interview.
+    faces = [(410.0, 210.0, 180.0, 180.0), (1310.0, 210.0, 180.0, 180.0)]
+    samples = [(i * 0.3, [] if 4 <= i * 0.3 < 8 else faces) for i in range(40)]
+
+    def scores(*args):
+        people = args[-1]
+        return {s: talks((s[1] - s[0], -2, 2)) for s in people}, {s: [look(0), look(1)] for s in people}
+
+    with (
+        patch.object(talking_face, "analyze_speaker_clip", return_value={"face_samples": samples}),
+        patch.object(talking_face, "talking_scores", side_effect=scores),
+    ):
+        found = talking_face.talking_face_pieces(tmp_path / "in.mp4", 1920, 1080, CROP, 12.0, [4.0, 8.0])
+
+    assert list(found) == [(0.0, 4.0), (8.0, 12.0)]
+    assert all(piece[2] == pytest.approx(1400 - CROP / 2, abs=2) for pieces in found.values() for piece in pieces)
+
+
+def test_a_neighbour_the_edge_would_cut_is_shown_whole_and_any_other_leaves_the_face_centred():
+    cut = {**LEFT, "cx": 780.0}
+    assert crop_centre([LEFT, cut], 0, CROP) == pytest.approx(500 + 280 + 126 - CROP / 2)
+    assert crop_centre([LEFT, cut], 1, CROP) == pytest.approx(780 - 280 - 126 + CROP / 2)
+    assert crop_centre([LEFT, RIGHT], 0, CROP) == 500.0  # far away: out of the picture
+    assert crop_centre([LEFT, {**LEFT, "cx": 660.0}], 0, CROP) == 500.0  # already whole
+    assert crop_centre([{**LEFT, "cx": 220.0}, LEFT, cut], 1, CROP) == 500.0  # one on each side
+
+
+def test_people_are_told_apart_while_the_camera_swings():
+    # Handheld: everyone drifts 350 px, so each person passes where the next one stood; one looks away for 1.5 s.
+    def at(i):
+        shift = 350 * np.sin(i / 8)
+        faces = [(x + shift, 200.0, 110.0, 110.0) for x in (300.0, 700.0, 1100.0, 1450.0)]
+        return faces[:1] + faces[2:] if 10 <= i < 15 else faces
+
+    samples = [(i * 0.3, at(i)) for i in range(50)]
+    people = people_in_scene(samples, (0.0, 15.0), CROP)
+
+    assert len(people) == 4
+    for person, first in zip(people, (300.0, 700.0, 1100.0, 1450.0)):
+        assert all(face[0] == pytest.approx(first + 350 * np.sin(t / 0.3 / 8)) for t, face in person["faces"].items())
+
+
+def test_the_same_head_found_twice_is_one_person():
+    samples = [(i * 0.3, [(300.0, 200.0, 110.0, 110.0), (320.0, 215.0, 60.0, 60.0)]) for i in range(10)]
+    assert len(people_in_scene(samples, (0.0, 3.0), CROP)) == 1
 
 
 def test_scenes_match_the_fill_pieces():

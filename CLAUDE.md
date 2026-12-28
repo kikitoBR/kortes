@@ -213,6 +213,10 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   after the app closes, the old version's `resources` (most of the ~29k files) is renamed aside in one step and
   deleted in the background, uninstalling renames the whole folder the same way, and the page says it takes 1-3
   minutes. A rename that fails changes nothing (stock steps run).
+- **Opening screen** (`desktop/src/splash.js`): a bar with its percentage. The long part is the backend loading its
+  modules (6-16 s), so `src/desktop_boot.py` prints how many are in and `services.js` (`followBoot`) turns that into the
+  percentage, against the count of the last opening (`opening.json` in the data folder). The first opening of an install
+  or of a version says it may take a little longer.
 - **Releases:** the code repo (kikitoBR/kortes) is private; a `v*` tag builds the installer in Actions and publishes
   it to the public **kikitoBR/kortes-releases** (secret `RELEASES_TOKEN`: fine-grained token, Contents read/write on
   that repo). electron-updater (`desktop/package.json` `build.publish`) and the site's download button
@@ -479,7 +483,8 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   `media/models/`, run with onnxruntime) looks at each face while it hears the voice, so no speaker labels are needed
   (Groq and Whisper write none). Changing person has a price, and never happens within 1 s of a scene cut; AssemblyAI's
   labels only make that price lower between turns; hair and clothes tell who is the same person in another angle.
-  Do not go back to rules about how much a mouth moves: tuned on one studio interview (95-99%), they got 62-72% on
+  Each face is followed from look to look (`people_in_scene`):
+  grouping by place on the screen made two people one when a handheld camera swings. Do not go back to rules about how much a mouth moves: tuned on one studio interview (95-99%), they got 62-72% on
   street interviews. The model, with nothing tuned: 96-100% on 6 street clips and 92-97% on 4 studio ones, against the
   transcript. Costs ~7 s for a 43 s clip with two faces. When it fails:
   the labels' own framing (`speaker_framing`), then the biggest face. `SPEAKER_FRAMING=false` turns it off.

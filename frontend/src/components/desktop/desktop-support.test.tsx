@@ -38,3 +38,14 @@ it("keeps the mark on the button after the card is closed, until a newer message
   window.dispatchEvent(new Event("focus"));
   expect(await screen.findByText("Conseguiu ver?")).toBeTruthy();
 });
+
+it("never shows a message the customer already answered, even without the saved mark", async () => {
+  const answered = { ...thread, status: "open", messages: [...thread.messages, { id: "m2", author: "customer", body: "Gostei!", createdAt: "2026-12-26T19:30:00.000Z" }] };
+  let asked = 0;
+  server.use(http.get("/api/desktop/support", () => { asked += 1; return HttpResponse.json({ threads: [answered] }); }));
+  render(<DesktopSupport />);
+  await waitFor(() => expect(asked).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByText("Mensagem da equipe Kortes")).toBeNull();
+  expect(screen.getByRole("button", { name: "Suporte e feedback" })).toBeTruthy();
+});

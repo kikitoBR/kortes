@@ -31,6 +31,20 @@ interface History {
   present: EditDocument;
   future: EditDocument[];
 }
+const DRAFT_PREFIX = "supoclip-editor:";
+/** Makes room in the browser's storage: other clips' drafts already saved on the server go (their undo steps only). */
+function dropSavedDrafts(keep: string) {
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(DRAFT_PREFIX) || key === keep) continue;
+    try {
+      const draft = JSON.parse(localStorage.getItem(key) || "null");
+      if (draft && JSON.stringify(draft.history?.present) !== draft.saved) continue;
+    } catch {
+      /* An unreadable draft is of no use to anyone. */
+    }
+    localStorage.removeItem(key);
+  }
+}
 export function useEditor(endpoint: string) {
   const [asset, setAsset] = useState<EditorState | null>(null);
   const [history, setHistory] = useState<History | null>(null);
@@ -43,20 +57,23 @@ export function useEditor(endpoint: string) {
     saved = useRef("");
   const inFlight = useRef<Promise<void> | null>(null);
   const mounted = useRef(true);
-  const cacheKey = `supoclip-editor:${endpoint}`;
+  const cacheKey = `${DRAFT_PREFIX}${endpoint}`;
   const lastEdit = useRef({ group: "", at: 0 });
   const cache = useCallback(
     (value: History) => {
       try {
-        localStorage.setItem(
-          cacheKey,
-          JSON.stringify({
-            basis: assetRef.current?.basis,
-            revision: revision.current,
-            saved: saved.current,
-            history: value,
-          }),
-        );
+        const draft = JSON.stringify({
+          basis: assetRef.current?.basis,
+          revision: revision.current,
+          saved: saved.current,
+          history: value,
+        });
+        try {
+          localStorage.setItem(cacheKey, draft);
+        } catch {
+          dropSavedDrafts(cacheKey);
+          localStorage.setItem(cacheKey, draft);
+        }
         setStorageError(false);
       } catch {
         setStorageError(true);

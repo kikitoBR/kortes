@@ -1,6 +1,7 @@
 // Starts and stops what the Kortes window needs: Postgres, Redis, the backend
 // API, the worker and the Next.js frontend. Everything listens on 127.0.0.1 on
-// ports picked at start, so it never clashes with anything else on the PC.
+// ports picked at start, so it never clashes with anything else on the PC. The
+// page's own port stays the same between openings (see steadyPort).
 
 const { spawn, execFile } = require("node:child_process");
 const crypto = require("node:crypto");
@@ -19,6 +20,28 @@ function freePort() {
       server.close(() => resolve(port));
     });
   });
+}
+
+// The page keeps what the person already saw or chose (messages read, news, caption style) in the browser's
+// storage, which belongs to the address, port included: a new port at every start forgot all of it. Below 49152,
+// so Windows does not hand these to other programs; the next one is used only while the first is taken.
+const PAGE_PORTS = [41837, 41838, 41839, 41840, 41841];
+
+function portFree(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+}
+
+async function steadyPort(candidates = PAGE_PORTS) {
+  for (const port of candidates) {
+    // Windows may let us listen on a port another program holds on every address: ask it first.
+    if (!(await portOpen(port)) && (await portFree(port))) return port;
+  }
+  return freePort();
 }
 
 function run(file, args, options = {}) {
@@ -160,7 +183,7 @@ class Services {
       postgres: await freePort(),
       redis: await freePort(),
       backend: await freePort(),
-      frontend: await freePort(),
+      frontend: await steadyPort(),
     };
 
     const note = this.firstTimeNote();
@@ -411,4 +434,4 @@ class Services {
   }
 }
 
-module.exports = { Services, freePort };
+module.exports = { Services, freePort, steadyPort };

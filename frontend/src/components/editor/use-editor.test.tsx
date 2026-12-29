@@ -52,3 +52,28 @@ it("serializes overlapping saves and drains newer changes without losing a revis
   expect(result.current.status).toBe("Todas as alterações salvas");
   expect(result.current.document?.volume).toBe(0.25);
 });
+
+it("makes room when the storage is full, keeping other clips' unsaved edits", async () => {
+  const saved = JSON.stringify(draft);
+  const other = (volume: number) => JSON.stringify({ saved, history: { past: [], present: { ...draft, volume }, future: [] } });
+  window.localStorage.clear();
+  window.localStorage.setItem("supoclip-editor:saved", other(draft.volume));
+  window.localStorage.setItem("supoclip-editor:unsaved", other(0.123));
+  window.localStorage.setItem("kortes:support-seen", "2026");
+  const write = Storage.prototype.setItem;
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (this.getItem("supoclip-editor:saved") !== null) throw new DOMException("full", "QuotaExceededError");
+    write.call(this, key, value);
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+    status: "ready", basis: "clip.mp4", draft: { revision: 0, document: draft }, original: draft,
+  }))));
+  const { result } = renderHook(() => useEditor("/test/editor"));
+  await waitFor(() => expect(result.current.document).not.toBeNull());
+  act(() => result.current.update((d) => ({ ...d, volume: 0.5 })));
+  full.mockRestore();
+  expect(result.current.storageError).toBe(false);
+  expect(Object.keys(window.localStorage).sort()).toEqual([
+    "kortes:support-seen", "supoclip-editor:/test/editor", "supoclip-editor:unsaved",
+  ]);
+});

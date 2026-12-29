@@ -54,13 +54,13 @@ const POLL_MS = 5 * 60 * 1000;
 
 type Reply = { threadId: string; body: string; createdAt: string };
 
+/** The newest message from the team still without an answer: a conversation the customer replied to has been read. */
 function lastReply(threads: Thread[]): Reply | null {
   let latest: Reply | null = null;
   for (const thread of threads) {
-    for (const message of thread.messages) {
-      if (message.author === "admin" && (!latest || message.createdAt > latest.createdAt)) {
-        latest = { threadId: thread.id, body: message.body, createdAt: message.createdAt };
-      }
+    const message = thread.messages[thread.messages.length - 1];
+    if (message?.author === "admin" && (!latest || message.createdAt > latest.createdAt)) {
+      latest = { threadId: thread.id, body: message.body, createdAt: message.createdAt };
     }
   }
   return latest;

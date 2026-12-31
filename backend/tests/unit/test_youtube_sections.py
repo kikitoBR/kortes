@@ -3,6 +3,7 @@
 import shutil
 import subprocess
 import threading
+import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -177,3 +178,106 @@ def test_a_cut_with_no_picture_is_a_failure(tmp_path, monkeypatch):
     ]}
     with pytest.raises(sections.SectionDownloadError, match="no picture"):
         sections._exact_cut(info, (10.0, 20.0), tmp_path / "cut.mkv")
+
+
+# A live that has just ended: no file yet, only pieces of about a second.
+
+
+def _cut_in_pieces(source: Path, folder: Path, seconds: int) -> list:
+    """Each piece like YouTube's: a whole small mp4 whose clock is the live's."""
+    folder.mkdir()
+    data = source.read_bytes()
+    boxes = _boxes(data)
+    head = b"".join(data[a:b] for kind, a, b in boxes if kind in ("ftyp", "moov"))
+    pieces, current = [], b""
+    for kind, a, b in boxes:
+        if kind == "moof" and current:
+            pieces.append(current)
+            current = b""
+        if kind in ("moof", "mdat"):
+            current += data[a:b]
+    pieces.append(current)
+    names = []
+    for index, piece in enumerate(pieces):
+        (folder / f"{index}.mp4").write_bytes(head + piece)
+        names.append(f"{folder.name}/{index}.mp4")
+    return names
+
+
+@pytest.fixture(scope="module")
+def ended_live(served):
+    root, info = served
+    base = info["requested_formats"][0]["url"].rsplit("/", 1)[0]
+    formats = []
+    for fmt, name in zip(info["requested_formats"], ("video.mp4", "audio.m4a")):
+        pieces = _cut_in_pieces(root / name, root / f"pieces-{name[:5]}", 5)
+        formats.append({
+            **fmt, "protocol": "http_dash_segments", "target_duration": 5,
+            "fragments": [{"url": f"{base}/{piece}"} for piece in pieces],
+        })
+    return root, {"duration": 60, "requested_formats": formats}
+
+
+def test_a_live_that_just_ended_comes_whole_with_its_progress(ended_live, tmp_path):
+    root, info = ended_live
+    audio = {**info["requested_formats"][1], "ext": "m4a"}
+    output = tmp_path / "whole.m4a"
+    _fast_download(audio, None, tmp_path, output, lambda share: None)
+    assert first_beep(output) == pytest.approx(first_beep(root / "audio.m4a"), abs=0.03)
+
+
+def test_a_part_of_a_live_that_just_ended_keeps_the_live_clock(ended_live, tmp_path):
+    _, info = ended_live
+    output = tmp_path / "part.mkv"
+    assert _fast_download(info, (22.0, 32.0), tmp_path, output) == 0.0
+    seek = tmp_path / "seek.mkv"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-ss", "22", "-i", str(output), "-t", "8", str(seek)], check=True
+    )
+    assert first_flash(seek) == pytest.approx(FLASH_AT - 22, abs=0.1)
+    assert first_beep(seek) == pytest.approx(FLASH_AT - 22, abs=0.1)
+
+
+def test_a_missing_piece_fails_a_clip_but_not_a_whole_live(ended_live, tmp_path, monkeypatch):
+    monkeypatch.setattr("src.youtube_sections.time.sleep", lambda _: None)
+    _, info = ended_live
+    audio = dict(info["requested_formats"][1])
+    pieces = list(audio["fragments"])
+    pieces[5] = {"url": pieces[5]["url"] + ".gone"}
+    audio["fragments"] = pieces
+    _fast_download(audio, None, tmp_path, tmp_path / "whole.m4a")
+    with pytest.raises(Exception):
+        _fast_download(audio, (22.0, 32.0), tmp_path, tmp_path / "part.m4a")
+
+
+def test_a_refusal_makes_the_download_wait_and_go_on(ended_live, tmp_path, monkeypatch):
+    from src import youtube_sections
+
+    _, info = ended_live
+    waits = []
+    monkeypatch.setattr(youtube_sections, "_pace", youtube_sections._Pace(1000, 1000))
+    monkeypatch.setattr(youtube_sections._pace, "refused", waits.append)
+    real, refused = youtube_sections.requests.Session.get, []
+
+    def get(self, url, **kwargs):
+        response = real(self, url, **kwargs)
+        if url.endswith("/3.mp4") and len(refused) < 2:
+            refused.append(url)
+            response.status_code, response._content = 401, b""
+        return response
+
+    monkeypatch.setattr(youtube_sections.requests.Session, "get", get)
+    output = tmp_path / "whole.m4a"
+    _fast_download(info["requested_formats"][1], None, tmp_path, output)
+    assert waits == [2, 4]
+    assert first_beep(output) == pytest.approx(FLASH_AT, abs=0.1)
+
+
+def test_pieces_are_asked_at_a_steady_pace():
+    from src.youtube_sections import _Pace
+
+    pace = _Pace(50, 5)
+    started = time.monotonic()
+    for _ in range(15):
+        pace.wait()
+    assert 0.18 <= time.monotonic() - started < 0.6

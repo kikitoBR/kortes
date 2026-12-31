@@ -10,6 +10,11 @@ where every ~5 s fragment starts) and fetch only the header plus the fragments
 of the requested part, in 10 MB blocks over several connections. Anything
 unexpected raises, and the callers fall back to a slower, exact ffmpeg cut and
 finally to the whole video.
+
+A live that has just ended (yt-dlp's "post_live", for hours) has no file yet:
+YouTube serves it as thousands of pieces of 1-5 s, about a second each. One by
+one, the sound of a 1 h live took over an hour; here the needed pieces come
+several at a time (``_plan_pieces``), at the pace YouTube takes (``_Pace``).
 """
 
 from __future__ import annotations
@@ -24,13 +29,14 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import requests
 import yt_dlp
 
 from .config import get_config
 from .youtube_utils import (
+    PIECE_OPTIONS,
     _note_bot_check,
     apply_ytdlp_network_options,
     get_youtube_video_id,
@@ -41,6 +47,14 @@ logger = logging.getLogger(__name__)
 BLOCK_BYTES = 10 << 20  # the block size YouTube does not throttle
 CONNECTIONS = 6
 HEADER_BYTES = 256 << 10
+PIECE_CONNECTIONS = 10
+# Asked faster, YouTube answers 401 (about 100 in one second, or 16 a second for
+# 40 s) and takes requests again after a couple of quiet seconds.
+PIECES_PER_SECOND = 9.0
+PIECES_BURST = 40
+PIECE_REFUSALS = (2, 4, 8, 15, 30, 30)
+# Holes a whole live's sound may have (YouTube loses a piece now and then).
+MAX_LOST_PIECES = 0.01
 SECTION_PADDING_SECONDS = 2.0
 
 
@@ -202,6 +216,154 @@ class _Plan:
         return sum(end - start + 1 for start, end in self.ranges)
 
 
+@dataclass
+class _PiecePlan:
+    """Pieces of a live that has just ended: each is a small mp4 on the live's own clock."""
+
+    fmt: Dict[str, Any]
+    path: Path
+    urls: List[str]
+    size: int = 0
+
+
+def _in_pieces(fmt: Dict[str, Any]) -> bool:
+    return fmt.get("protocol") == "http_dash_segments" and bool(fmt.get("fragments"))
+
+
+class _Pace:
+    """One pace for every piece this process asks for; a refusal makes all of them wait."""
+
+    def __init__(self, per_second: float, burst: int):
+        self.per_second, self.burst = per_second, burst
+        self.lock = threading.Lock()
+        self.left, self.at, self.quiet_until = float(burst), time.monotonic(), 0.0
+
+    def wait(self) -> None:
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                self.left = min(self.burst, self.left + (now - self.at) * self.per_second)
+                self.at = now
+                pause = self.quiet_until - now
+                if pause <= 0:
+                    if self.left >= 1:
+                        self.left -= 1
+                        return
+                    pause = (1 - self.left) / self.per_second
+            time.sleep(pause)
+
+    def refused(self, seconds: float) -> None:
+        with self.lock:
+            self.quiet_until = max(self.quiet_until, time.monotonic() + seconds)
+            self.left = 0.0
+
+
+_pace = _Pace(PIECES_PER_SECOND, PIECES_BURST)
+
+
+def _fetch_piece(session: requests.Session, fmt: Dict[str, Any], url: str, attempts: int = 4) -> bytes:
+    failures = refusals = 0
+    while True:
+        _pace.wait()
+        try:
+            response = session.get(url, headers=dict(fmt.get("http_headers") or {}), timeout=30)
+            if response.status_code == 200 and response.content:
+                return response.content
+            error: Exception = SectionDownloadError(
+                f"HTTP {response.status_code}, {len(response.content)} bytes"
+            )
+            if response.status_code in (401, 429, 503) and refusals < len(PIECE_REFUSALS):
+                _pace.refused(PIECE_REFUSALS[refusals])
+                refusals += 1
+                continue
+        except requests.RequestException as exc:
+            error = exc
+        failures += 1
+        if failures > attempts:
+            raise error
+        time.sleep(0.8 * failures)
+
+
+def _piece_start(data: bytes) -> float:
+    """The live's second a piece starts at (its first tfdt over the track's timescale)."""
+    tfdt, mdhd = data.find(b"tfdt"), data.find(b"mdhd")
+    if tfdt < 0 or mdhd < 0:
+        raise SectionDownloadError("a piece without a clock")
+    ticks = struct.unpack_from(">Q" if data[tfdt + 4] == 1 else ">I", data, tfdt + 8)[0]
+    scale = struct.unpack_from(">I", data, mdhd + (24 if data[mdhd + 4] == 1 else 16))[0]
+    if not scale:
+        raise SectionDownloadError("a piece without a clock")
+    return ticks / scale
+
+
+def _plan_pieces(session, fmt: Dict[str, Any], path: Path, window: Optional[Tuple[float, float]]) -> _PiecePlan:
+    urls = [piece["url"] for piece in fmt["fragments"]]
+    if _piece_start(_fetch_piece(session, fmt, urls[0])) > 1:
+        raise SectionDownloadError("the live's start is gone")
+    if window is None:
+        return _PiecePlan(fmt, path, urls)
+    step = float(fmt.get("target_duration") or 0)
+    if step <= 0:
+        raise SectionDownloadError("pieces of unknown length")
+    last = len(urls) - 1
+
+    def at(second: float) -> int:
+        """The piece that holds this second, corrected by its own clock."""
+        index = min(last, max(0, int(second / step)))
+        for _ in range(6):
+            drift = second - _piece_start(_fetch_piece(session, fmt, urls[index]))
+            move = int(drift // step)
+            target = min(last, max(0, index + move))
+            if target == index:
+                return index
+            index = target
+        raise SectionDownloadError("the pieces do not follow the clock")
+
+    if window[0] >= (last + 1) * step + 60:
+        raise SectionDownloadError("the requested part is outside the video")
+    # One piece more on each side: they are not all exactly as long.
+    first, end = max(0, at(window[0]) - 1), min(last, at(window[1]) + 1)
+    # The first piece gives the part the same start as the whole live (see _plan).
+    wanted = range(first, end + 1)
+    return _PiecePlan(fmt, path, [urls[0], *(urls[i] for i in wanted if i > 0)])
+
+
+def _download_pieces(
+    session, plan: _PiecePlan, may_lose: bool = False, on_progress: Optional[Callable[[float], None]] = None
+) -> None:
+    session.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=PIECE_CONNECTIONS))
+
+    def run(url: str) -> Optional[bytes]:
+        try:
+            return _fetch_piece(session, plan.fmt, url)
+        except (requests.RequestException, SectionDownloadError):
+            if not may_lose:
+                raise
+            return None
+
+    lost, total, told = 0, len(plan.urls), 0.0
+    pool = ThreadPoolExecutor(max_workers=PIECE_CONNECTIONS)
+    try:
+        with plan.path.open("wb") as handle:
+            for index, data in enumerate(pool.map(run, plan.urls)):
+                if data is None:
+                    lost += 1
+                    if index == 0 or lost > max(3, total * MAX_LOST_PIECES):
+                        raise SectionDownloadError(f"{lost} pieces of the live are missing")
+                    continue
+                if index:  # one header is enough: only sound and picture from here on
+                    data = b"".join(data[a:b] for kind, a, b in _boxes(data) if kind in ("moof", "mdat"))
+                handle.write(data)
+                plan.size += len(data)
+                if on_progress and time.monotonic() - told >= 1:
+                    told = time.monotonic()
+                    on_progress((index + 1) / total)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    if lost:
+        logger.warning("%d of %d pieces of the live are missing", lost, total)
+
+
 def _plan(session, fmt: Dict[str, Any], path: Path, window: Optional[Tuple[float, float]]) -> _Plan:
     if not str(fmt.get("protocol") or "https").startswith("http") or not fmt.get("url"):
         raise SectionDownloadError(f"format protocol {fmt.get('protocol')} cannot be fetched in blocks")
@@ -268,7 +430,13 @@ def _ffmpeg(args: List[str], timeout: int = 900) -> None:
         raise SectionDownloadError((result.stderr or "ffmpeg failed").strip()[-400:])
 
 
-def _fast_download(info: Dict[str, Any], window: Optional[Tuple[float, float]], work: Path, output: Path) -> float:
+def _fast_download(
+    info: Dict[str, Any],
+    window: Optional[Tuple[float, float]],
+    work: Path,
+    output: Path,
+    on_progress: Optional[Callable[[float], None]] = None,
+) -> float:
     """Download the part through the index.
 
     Returns the source second the output's clock starts at: 0, because the
@@ -276,12 +444,17 @@ def _fast_download(info: Dict[str, Any], window: Optional[Tuple[float, float]], 
     """
     formats = _chosen_formats(info)
     session = _session()
-    plans = [
-        _plan(session, fmt, work / f"part{i}.{fmt.get('ext') or 'mp4'}", window)
+    started = time.monotonic()
+    plans: List[Union[_Plan, _PiecePlan]] = [
+        (_plan_pieces if _in_pieces(fmt) else _plan)(
+            session, fmt, work / f"part{i}.{fmt.get('ext') or 'mp4'}", window
+        )
         for i, fmt in enumerate(formats)
     ]
-    started = time.monotonic()
-    _download(session, plans)
+    for plan in plans:
+        if isinstance(plan, _PiecePlan):
+            _download_pieces(session, plan, may_lose=window is None, on_progress=on_progress)
+    _download(session, [plan for plan in plans if isinstance(plan, _Plan)])
     logger.info(
         "Fetched %d MB through the index in %.1fs",
         sum(p.size for p in plans) >> 20, time.monotonic() - started,
@@ -305,6 +478,8 @@ def _exact_cut(info: Dict[str, Any], window: Tuple[float, float], output: Path) 
     """Slower fallback: let ffmpeg seek each remote track and re-encode the part,
     which makes the first frame land exactly on the requested second."""
     formats = _chosen_formats(info)
+    if any(_in_pieces(fmt) for fmt in formats):
+        raise SectionDownloadError("a live in pieces has no address ffmpeg can seek")
     proxy = get_config().ytdlp_proxy
     args: List[str] = []
     for fmt in formats:
@@ -389,7 +564,7 @@ def download_youtube_section(
     return None
 
 
-def download_youtube_audio(url: str) -> Optional[Path]:
+def download_youtube_audio(url: str, on_progress: Optional[Callable[[float], None]] = None) -> Optional[Path]:
     """Audio-only download (<video_id>.m4a, next to where the video would go).
 
     Sharing the video's file stem keeps the transcript cache shared too.
@@ -407,7 +582,7 @@ def download_youtube_audio(url: str) -> Optional[Path]:
             info = youtube_format_info(url, AUDIO_FORMAT_SELECTOR)
             if (info.get("ext") or "") != "m4a":
                 raise SectionDownloadError("audio is not m4a")
-            _fast_download(info, None, work, output)  # whole file: header + every fragment
+            _fast_download(info, None, work, output, on_progress)  # whole file: header + every fragment
             method = "index"
         except Exception as exc:
             logger.info("Fast audio download unavailable for %s (%s); using yt-dlp", video_id, exc)
@@ -421,6 +596,7 @@ def download_youtube_audio(url: str) -> Optional[Path]:
                     "socket_timeout": 30,
                     "retries": 5,
                     "http_chunk_size": BLOCK_BYTES,
+                    **PIECE_OPTIONS,
                 }
             )
             try:

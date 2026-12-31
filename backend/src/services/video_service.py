@@ -188,9 +188,16 @@ class VideoService:
         return video_path
 
     @staticmethod
-    async def download_audio(url: str) -> Optional[Path]:
+    async def download_audio(
+        url: str, on_progress: Optional[Callable[[float], Awaitable[None]]] = None
+    ) -> Optional[Path]:
         """Audio-only download of a YouTube video (for long sources)."""
-        audio_path = await run_in_thread(download_youtube_audio, url)
+        loop = asyncio.get_running_loop()
+
+        def report(share: float) -> None:
+            asyncio.run_coroutine_threadsafe(on_progress(share), loop)
+
+        audio_path = await run_in_thread(download_youtube_audio, url, report if on_progress else None)
         if not audio_path:
             logger.warning("Audio-first download failed; downloading the whole video")
             return None
@@ -632,13 +639,30 @@ class VideoService:
                 if (
                     getattr(runtime_config, "youtube_partial_download", False)
                     and getattr(runtime_config, "youtube_download_provider", "yt_dlp") == "yt_dlp"
-                    and duration >= getattr(runtime_config, "youtube_partial_download_min_seconds", 1200)
+                    and (
+                        duration >= getattr(runtime_config, "youtube_partial_download_min_seconds", 1200)
+                        # Just ended: YouTube has no file of it yet, only slow pieces.
+                        or (duration and (video_info or {}).get("live_status") == "post_live")
+                    )
                 ):
                     # Long video: sound first; each clip later fetches only
                     # the minutes it shows.
+                    just_ended = (video_info or {}).get("live_status") == "post_live"
+                    downloading = (
+                        "A live acabou há pouco e o YouTube ainda a entrega aos poucos. Baixando o áudio..."
+                        if just_ended
+                        else "Baixando o áudio do vídeo..."
+                    )
                     if progress_callback:
-                        await progress_callback(10, "Baixando o áudio do vídeo...", "processing")
-                    video_path = await VideoService.download_audio(url)
+                        await progress_callback(10, downloading, "processing")
+
+                    async def audio_progress(share: float) -> None:
+                        if progress_callback:
+                            await progress_callback(
+                                10 + int(share * 9), f"{downloading} {int(share * 100)}%", "processing"
+                            )
+
+                    video_path = await VideoService.download_audio(url, audio_progress)
                     if video_path:
                         source_media = "audio"
                 if not video_path:

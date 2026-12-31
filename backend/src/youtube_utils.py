@@ -91,6 +91,15 @@ def _ytdlp_cookies_copy(source: Path) -> Path:
     return copy
 
 
+# A live that has just ended comes as thousands of ~1 s pieces: a few at a time,
+# waiting when YouTube refuses (see youtube_sections).
+PIECE_OPTIONS: Dict[str, Any] = {
+    "concurrent_fragment_downloads": 4,
+    "fragment_retries": 10,
+    "retry_sleep_functions": {"fragment": lambda n: min(2 ** n, 30)},
+}
+
+
 def apply_ytdlp_network_options(opts: Dict[str, Any]) -> Dict[str, Any]:
     """Add the optional cookies file and proxy to a yt-dlp options dict."""
     config = get_config()
@@ -147,7 +156,7 @@ class YouTubeDownloader:
             # Optimized for speed and reliability
             "socket_timeout": 30,
             "retries": 5,  # Increased retries
-            "fragment_retries": 5,
+            **PIECE_OPTIONS,
             "http_chunk_size": 10485760,  # 10MB chunks
             # Quiet operation - only errors/warnings
             "quiet": True,
@@ -486,6 +495,7 @@ def _fetch_video_info_with_ytdlp(url: str) -> Dict[str, Any]:
         "title": info.get("title"),
         "description": info.get("description", ""),
         "duration": duration,
+        "live_status": info.get("live_status"),
         "uploader": info.get("uploader"),
         "upload_date": info.get("upload_date"),
         "view_count": info.get("view_count"),

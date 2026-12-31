@@ -1,7 +1,7 @@
 """Recovery preserves migrated originals, committed clips and staged cleanup."""
 
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import json
 import subprocess
 import uuid
@@ -98,7 +98,7 @@ async def test_analysis_failure_preserves_paid_word_timings(db_session, media_ba
         return await VideoService.process_video_complete(url=url, source_type='video_url')
     with pytest.raises(Exception, match='Injected analysis failure'):
         await pipeline()
-    assert b'hello' in storage.client.objects[str(Path(key).with_suffix(SIDECARS[1]))]
+    assert b'hello' in storage.client.objects[str(PurePosixPath(key).with_suffix(SIDECARS[1]))]
     assert not list((Path(storage.config.temp_dir) / 'media-cache').glob('*/video.mp4'))
 
 

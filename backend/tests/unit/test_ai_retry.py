@@ -122,7 +122,7 @@ async def test_entire_run_has_deadline(monkeypatch):
             cancelled.set()
 
     agent = SimpleNamespace(run=AsyncMock(side_effect=never_finishes))
-    with pytest.raises(RuntimeError, match="took too long"):
+    with pytest.raises(RuntimeError, match="demorou demais"):
         await ai._run_transcript_analysis(agent, "prompt")
     assert cancelled.is_set()
     assert agent.run.await_count == 1

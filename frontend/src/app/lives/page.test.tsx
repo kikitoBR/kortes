@@ -1,18 +1,19 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import type { LiveSchedule } from "@/lib/live-schedules";
 import { server } from "@/test/setup";
 
 vi.mock("@/lib/edition", () => ({ isDesktop: true }));
 
 import LivesPage from "./page";
 
-const gaules = {
+const gaules: LiveSchedule = {
   id: "s1", url: "https://www.twitch.tv/gaules", title: "gaules", platform: "twitch", active: true,
   hours_from: 18, hours_to: 2, state: "live", last_error: null, last_task_id: "t1",
   task_status: "processing", last_started_at: new Date().toISOString(), checked_at: new Date().toISOString(), options: {},
 };
-const flow = {
+const flow: LiveSchedule = {
   ...gaules, id: "s2", url: "https://www.youtube.com/@flowpodcast/live", title: "@flowpodcast", platform: "youtube",
   hours_from: null, hours_to: null, state: "error", last_error: "Seus cortes grátis acabaram.", last_task_id: null, task_status: null,
 };

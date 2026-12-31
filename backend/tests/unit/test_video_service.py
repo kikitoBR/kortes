@@ -39,11 +39,11 @@ async def test_process_video_complete_uses_fallback_when_ai_selects_no_segments(
     )
 
     async def fake_generate_transcript(
-        _video_path, processing_mode="balanced", source_url=None
+        _video_path, processing_mode="balanced", source_url=None, on_progress=None
     ):
         return "[00:00 - 00:01] hello"
 
-    async def fake_analyze_transcript(_transcript, clip_signals=None, performance_context=None):
+    async def fake_analyze_transcript(_transcript, **_options):
         return _EmptyAnalysis()
 
     async def fake_run_in_thread(_func, *_args, **_kwargs):

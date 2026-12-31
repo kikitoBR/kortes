@@ -23,15 +23,15 @@ for (const viewport of [{ name: "desktop", width: 1440, height: 900 }, { name: "
     await page.route("**/i.ytimg.com/**", route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#374151"/></svg>' }));
     await page.goto("/list");
     await expect(page.getByRole("link", { name: /Podcast \(recut\)/ })).toBeVisible();
-    await page.getByRole("checkbox", { name: "Select Podcast (recut)", exact: true }).check();
-    await page.getByRole("tab", { name: "By video", exact: true }).click();
+    await page.getByRole("checkbox", { name: "Selecionar Podcast (recut)", exact: true }).check();
+    await page.getByRole("tab", { name: "Por vídeo", exact: true }).click();
     await expect(page.getByRole("heading", { level: 2 })).toHaveText(["Podcast", "Weekly standup"]);
-    await expect(page.getByRole("checkbox", { name: "Deselect Podcast (recut)", exact: true })).toBeChecked();
+    await expect(page.getByRole("checkbox", { name: "Desmarcar Podcast (recut)", exact: true })).toBeChecked();
     expect(await page.locator('a[href^="/tasks/"]').evaluateAll(links => links.map(link => link.getAttribute("href")))).toEqual(["/tasks/new-cut", "/tasks/old-cut", "/tasks/standup"]);
     if (process.env.CAPTURE_LIBRARY_SCREENSHOTS) {
       await page.screenshot({ path: `../docs/screenshots/library-video-groups-${viewport.name}.png`, fullPage: true });
     }
-    await page.getByPlaceholder("Search by title").fill("standup");
+    await page.getByPlaceholder("Buscar por título").fill("standup");
     await expect(page.getByRole("heading", { level: 2 })).toHaveText(["Weekly standup"]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });

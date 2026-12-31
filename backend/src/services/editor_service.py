@@ -373,7 +373,7 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
     )
     from ..clip_editor import _caption_words_with_timings
     from ..clip_source_map import load_clip_caption_settings, source_range_bounds
-    from .clip_source import ClipSource
+    from .clip_source import ClipSource, is_reusable_download
 
     directory = editor_dir(get_config().temp_dir, task_id, clip_id, filename)
     storage = MediaStorage()
@@ -554,11 +554,14 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
     finally:
         if clip_source is not None:
             clip_source.release(render_source)
-            # A whole-video fallback stays for this video's other clips; the
+            # A whole-video fallback this video's other clips can reuse stays; the
             # media sweep removes it like any other download.
             clip_source.close(delete_full=False)
         elif shared_youtube_source:
-            pass  # other clips of this video reuse it; the media sweep removes it
+            # Other clips of this video reuse it and the media sweep removes it,
+            # unless it sits in a folder of its own that they never look in.
+            if source is not None and not is_reusable_download(source):
+                await run_in_thread(service._cleanup_source_video, source, "youtube", source_url)
         elif source is not None:
             await run_in_thread(storage.save_source_metadata, source)
         await run_in_thread(storage.save_editor, directory)

@@ -111,7 +111,7 @@ def test_cache_key_includes_analysis_prompt_version():
         "fast",
     )
     expected = hashlib.sha256(
-        f"youtube|fast|{TRANSCRIPT_ANALYSIS_CACHE_VERSION}|{url}".encode("utf-8")
+        f"youtube|fast|auto|{TRANSCRIPT_ANALYSIS_CACHE_VERSION}|{url}".encode("utf-8")
     ).hexdigest()
 
     assert cache_key == expected
@@ -211,7 +211,7 @@ async def test_process_task_fails_when_no_clip_segments_are_selected():
         }
     )
 
-    with pytest.raises(ValueError, match="No usable clip segments"):
+    with pytest.raises(ValueError, match="Nenhum trecho aproveitável"):
         await service.process_task(
             task_id="task-1",
             url="https://www.youtube.com/watch?v=demo",
@@ -758,7 +758,7 @@ async def test_merge_rejects_duplicate_ids_before_modifying_clips(isolated_clip_
     service = build_task_service()
     service.clip_repo.get_clip_by_id = AsyncMock()
     service.clip_repo.delete_clip = AsyncMock()
-    with pytest.raises(ValueError, match="distinct"):
+    with pytest.raises(ValueError, match="dois clipes diferentes"):
         await service.merge_clips("task-1", ["clip-1", "clip-1"])
     service.clip_repo.get_clip_by_id.assert_not_awaited()
     service.clip_repo.delete_clip.assert_not_awaited()
@@ -771,7 +771,7 @@ async def test_process_task_fails_when_every_clip_render_fails(tmp_path):
     service.video_service.create_single_clip = AsyncMock(return_value=None)
     callback = AsyncMock()
 
-    with pytest.raises(ValueError, match="No clips could be rendered"):
+    with pytest.raises(ValueError, match="Nenhum clipe pôde ser renderizado"):
         await service.process_task(
             task_id="task-1",
             url="upload://source.mp4",
@@ -825,7 +825,7 @@ async def test_failure_notification_error_preserves_render_failure(tmp_path):
         if status == "error":
             raise RuntimeError("Redis unavailable")
 
-    with pytest.raises(ValueError, match="No clips could be rendered"):
+    with pytest.raises(ValueError, match="Nenhum clipe pôde ser renderizado"):
         await service.process_task(
             task_id="task-1", url="upload://source.mp4", source_type="video_url",
             progress_callback=notify,

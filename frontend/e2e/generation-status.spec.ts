@@ -27,20 +27,20 @@ for (const viewport of [{ name: "desktop", width: 1440, height: 900 }, { name: "
     } }));
     await page.goto("/");
     // The first visit can hydrate slowly while the CI dev server compiles.
-    await expect(page.getByRole("heading", { name: /Good .*Alex/ })).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole("status", { name: "YouTube import status" })).toHaveCount(0);
-    await expect(page.getByText("Checking YouTube import status…")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: /^(Boa madrugada|Bom dia|Boa tarde|Boa noite), Alex/ })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("status", { name: "Status de importação do YouTube" })).toHaveCount(0);
+    await expect(page.getByText(/Importações do YouTube/)).toHaveCount(0);
   });
 
   test(`shows the video import incident on the ${viewport.name} generation page`, async ({ page }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await page.goto("/");
 
-    const status = page.getByRole("status", { name: "YouTube import status" });
-    await expect(status).toContainText("YouTube imports · Outage");
+    const status = page.getByRole("status", { name: "Status de importação do YouTube" });
+    await expect(status).toContainText("Importações do YouTube · Interrupção");
     await expect(status).toContainText(incident.headline);
     await expect(status).toContainText(incident.description);
-    await expect(status.getByRole("link", { name: "View status page" })).toHaveAttribute("href", "/status");
+    await expect(status.getByRole("link", { name: "Ver página de status" })).toHaveAttribute("href", "/status");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
     if (process.env.CAPTURE_STATUS_SCREENSHOTS) {

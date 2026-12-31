@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import video_utils
+from src.config import Config
 
 
 class VideoUtilsDiarizationTests(unittest.TestCase):
@@ -128,7 +129,11 @@ class VideoUtilsDiarizationTests(unittest.TestCase):
                 )
             ],
         )
-        with patch(
+        config = Config()
+        config.transcription_provider = "assemblyai"
+        config.transcription_fallback = ""
+        config.assembly_ai_api_key = "test-key"
+        with patch("src.media.transcription.get_config", return_value=config), patch(
             "src.media.transcription._submit_and_wait_for_assemblyai_transcript",
             return_value=transcript,
         ):

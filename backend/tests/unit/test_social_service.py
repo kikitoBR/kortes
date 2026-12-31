@@ -883,7 +883,7 @@ async def test_enqueue_failure_never_leaves_post_queued(service):
     service.queue_adapter = BrokenQueue()
     post = await _queued_post(service)
     assert post["status"] == "failed"
-    assert "Could not queue" in post["error_message"]
+    assert "Não foi possível colocar a publicação na fila" in post["error_message"]
 
 
 @pytest.mark.asyncio

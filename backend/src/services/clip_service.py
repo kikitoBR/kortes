@@ -24,6 +24,7 @@ from ..video_utils import VALID_OUTPUT_FORMATS, parse_timestamp_to_seconds, crea
 from ..utils.async_helpers import run_in_thread
 from ..clip_cleanup import normalize_clip_cleanup_settings
 from ..media.common import normalize_webcam_region
+from ..media.title_styles import normalize_title_style
 from ..ai import normalize_clip_count
 from ..clip_source_map import (
     load_clip_source_ranges,
@@ -100,7 +101,7 @@ class ClipEditingMixin:
         Returns ``{"done": n, "failed": n}``.
         """
         from ..clip_review import segment_from_clip
-        from ..editor_look import title_shown
+        from ..editor_look import clip_title_style, title_shown
         from .editor_service import carry_editor
 
         task = await self.task_repo.get_task_by_id(self.db, task_id)
@@ -183,7 +184,7 @@ class ClipEditingMixin:
                     clip_source=clip_source,
                     watermark=bool(metadata.get("watermark")),
                     title_overlay=title_shown(clip, metadata),
-                    title_style=metadata.get("title_style") if isinstance(metadata.get("title_style"), dict) else None,
+                    title_style=clip_title_style(clip, metadata),
                 )
                 if not info:
                     failed += 1
@@ -587,11 +588,14 @@ class ClipEditingMixin:
         }
 
     @serialized_task_edit
-    async def change_clip_title(self, task_id: str, clip_id: str, title: str) -> Dict[str, Any]:
-        """Put exactly this on-screen title on a ready clip (empty = no title).
+    async def change_clip_title(
+        self, task_id: str, clip_id: str, title: str, style: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Put exactly this on-screen title on a ready clip (empty = no title), in this look.
 
-        The same cuts are rendered again from the source, with no AI call, and
-        what the person did in the editor stays.
+        ``style`` (media/title_styles.py: band, place, colour, size, duration) is saved for this
+        clip alone; without one the title keeps the look it had. The same cuts are rendered again
+        from the source, with no AI call, and what the person did in the editor stays.
         """
         title = " ".join(str(title or "").split())
         if len(title) > CLIP_TITLE_MAX_CHARS:
@@ -608,6 +612,9 @@ class ClipEditingMixin:
 
         from ..clip_review import segment_from_clip
 
+        if style is not None:
+            style = normalize_title_style(style)
+            clip = {**clip, "title_style": style}
         ranges = await run_in_thread(self._get_clip_source_ranges, clip)
         segment = {**segment_from_clip(clip, ranges), "keep_ranges": ranges, "hook_title": title or None}
         settings = await self._load_task_source_settings(task_id)
@@ -620,10 +627,11 @@ class ClipEditingMixin:
         from .editor_service import carry_editor
 
         await run_in_thread(
-            carry_editor, self.config.temp_dir, task_id, clip_id, clip.get("filename") or "", info["filename"]
+            carry_editor, self.config.temp_dir, task_id, clip_id, clip.get("filename") or "", info["filename"],
+            new_title=True,
         )
         await self._save_remade_clip(clip_id, info)
-        await self.clip_repo.update_clip_hook_title(self.db, clip_id, title or None)
+        await self.clip_repo.update_clip_hook_title(self.db, clip_id, title or None, style)
         from ..desktop import export_clip
 
         await export_clip(task_id, info["path"], int(clip.get("clip_order") or 1), title or None)
@@ -702,6 +710,8 @@ class ClipEditingMixin:
         title_overlay: bool,
     ) -> Dict[str, Any]:
         """Render one ready clip again from the source, in the task's own look."""
+        from ..editor_look import clip_title_style
+
         output_dir = Path(self.config.temp_dir) / "clips"
         output_dir.mkdir(parents=True, exist_ok=True)
         info = await self.video_service.create_single_clip(
@@ -726,7 +736,7 @@ class ClipEditingMixin:
             clip_source=clip_source,
             watermark=bool(settings.get("watermark")),
             title_overlay=title_overlay,
-            title_style=settings.get("title_style"),
+            title_style=clip_title_style(clip, settings),
         )
         if not info:
             raise ValueError("Não foi possível montar o clipe de novo. Tente outra vez.")

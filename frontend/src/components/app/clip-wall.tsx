@@ -128,7 +128,11 @@ export function ClipFocus({ clip, taskId, index, total, busy, editable, onNaviga
   useEffect(() => {
     if (!clip) return;
     const onKey = (event: KeyboardEvent) => {
-      if ((event.target as HTMLElement | null)?.closest("input, textarea")) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea")) return;
+      // In a window opened from here (title, cover...), the arrows are not for changing clips.
+      const dialog = target?.closest('[role="dialog"]');
+      if (dialog && !dialog.hasAttribute("data-clip-focus")) return;
       if (event.key === "ArrowRight" || event.key === "j") { event.preventDefault(); onNavigate(1); }
       if (event.key === "ArrowLeft" || event.key === "k") { event.preventDefault(); onNavigate(-1); }
     };
@@ -138,7 +142,7 @@ export function ClipFocus({ clip, taskId, index, total, busy, editable, onNaviga
 
   return (
     <Dialog open={clip !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[92dvh] max-w-5xl gap-0 overflow-hidden p-0 md:grid-cols-[auto_1fr]">
+      <DialogContent data-clip-focus className="max-h-[92dvh] max-w-5xl gap-0 overflow-hidden p-0 md:grid-cols-[auto_1fr]">
         {clip && (
           <>
             <div className="relative flex items-center justify-center bg-stone-950 p-3 md:p-4">

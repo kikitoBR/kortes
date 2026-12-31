@@ -96,6 +96,10 @@ def test_title_and_captions_of_the_ready_clip():
     assert clip_title(clip, {"title_overlay": False})["enabled"] is False
     # Typed by hand on a video made with titles off: it stays.
     assert clip_title({**clip, "title_shown": True}, {"title_overlay": False})["enabled"] is True
+    # The look picked for this clip, else the video's.
+    settings = {"title_style": {"preset": "faixa", "position": "middle"}}
+    assert clip_title(clip, settings)["position"] == "middle"
+    assert clip_title({**clip, "title_style": {"preset": "classico", "position": "bottom"}}, settings)["position"] == "bottom"
     look = clip_captions({"caption_template": "hormozi", "font_size": 200}, {}, {"position_y": 0.6})
     assert (look["template"], look["y"], look["size"]) == ("hormozi", 0.6, 132)
     assert clip_captions({}, {"add_subtitles": False}, {})["enabled"] is False

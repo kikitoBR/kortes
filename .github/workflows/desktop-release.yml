@@ -125,5 +125,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         with:
           name: KortesSetup
-          path: desktop/dist/*.exe
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.exe.blockmap
+            desktop/dist/latest.yml
           retention-days: 7

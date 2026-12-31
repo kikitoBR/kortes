@@ -65,6 +65,7 @@ import { timeAgo } from "@/lib/generations";
 import { cn } from "@/lib/utils";
 import { FontSelectOption, type FontOption } from "@/components/font-select-option";
 import { ClipPostList, ClipPublishButton, useSocialPostToasts } from "@/components/clip-publisher";
+import type { TitleStyle } from "@/lib/title-style";
 import { ClipAdjustButton, ClipCoverButton, ClipPostTextsButton, ClipTitleButton } from "@/components/clip-extras";
 import {
   ACTIVE_POST_STATUSES,
@@ -95,6 +96,8 @@ interface Clip {
   shareability_score: number;
   hook_type: string | null;
   hook_title: string | null;
+  title_shown?: boolean | null;
+  title_style?: Partial<TitleStyle> | null;
 }
 
 interface TaskDetails {
@@ -109,6 +112,7 @@ interface TaskDetails {
   /** Kortes Desktop: cut on the free plan, and the account is paid now. */
   watermark_removable?: boolean;
   output_format?: string;
+  title_style?: Partial<TitleStyle> | null;
   status: string;
   progress?: number;
   progress_message?: string;
@@ -912,6 +916,8 @@ export default function TaskPage() {
                 key={`title-${focusedClip.id}`}
                 taskId={task.id}
                 clip={focusedClip}
+                videoStyle={task.title_style}
+                outputFormat={task.output_format}
                 onChanged={() => fetchTaskStatus(0, 0, true)}
               />
             )}

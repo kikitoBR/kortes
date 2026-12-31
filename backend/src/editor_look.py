@@ -128,12 +128,20 @@ def title_shown(clip: Dict[str, Any], settings: Dict[str, Any]) -> bool:
     return settings.get("title_overlay") is not False if shown is None else bool(shown)
 
 
+def clip_title_style(clip: Dict[str, Any], settings: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The style a ready clip's title is drawn in: the one picked for it, else the video's."""
+    for style in (clip.get("title_style"), settings.get("title_style")):
+        if isinstance(style, dict) and style:
+            return style
+    return None
+
+
 def clip_title(clip: Dict[str, Any], settings: Dict[str, Any]) -> Dict[str, Any]:
     """The draft's title that matches the ready clip's."""
     from .media.title_styles import normalize_title_style
 
     text = " ".join(str(clip.get("hook_title") or "").split())[:120]
-    return {"enabled": bool(text) and title_shown(clip, settings), "text": text, **normalize_title_style(settings.get("title_style"))}
+    return {"enabled": bool(text) and title_shown(clip, settings), "text": text, **normalize_title_style(clip_title_style(clip, settings))}
 
 
 def emphasised(words: List[Dict[str, Any]], extra: Sequence[str] = ()) -> set[int]:

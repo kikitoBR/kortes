@@ -1396,15 +1396,18 @@ async def adjust_clip_with_text(
 async def change_clip_title(
     task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
 ):
-    """Put the title the person typed on a ready clip and render it again."""
+    """Put the title the person typed on a ready clip, in the look they picked, and render it again."""
     try:
         payload = await _read_json_object(request)
         title = payload.get("title")
         if not isinstance(title, str):
             raise ValueError("Escreva o título do corte")
+        style = payload.get("style")
+        if style is not None and not isinstance(style, dict):
+            raise ValueError("Estilo do título inválido")
         task_service = TaskService(db)
         await _require_task_owner(request, task_service, db, task_id)
-        return {"clip": await task_service.change_clip_title(task_id, clip_id, title)}
+        return {"clip": await task_service.change_clip_title(task_id, clip_id, title, style)}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:

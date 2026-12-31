@@ -397,14 +397,15 @@ async def prefetch_next_clip(task_id: str, clip_id: str, window: int):
 
 def carry_editor(
     temp_dir: str, task_id: str, clip_id: str, old: str, new: str, old_ranges=None, new_ranges=None,
-    new_text: bool = False,
+    new_text: bool = False, new_title: bool = False,
 ) -> bool:
     """A clip rendered again keeps what was prepared and edited in the editor.
 
     With the same cuts the editor's picture (no title, no captions) did not change and goes along;
     the next opening gives the parts nobody touched the new look (``editor_look``). With other cuts
     (``old_ranges``/``new_ranges``) or another text (``new_text``) only the draft goes, for the next
-    preparation to move it over.
+    preparation to move it over. A title just typed outside the editor (``new_title``) wins over
+    the one in the draft.
     """
     source, target = (editor_dir(temp_dir, task_id, clip_id, name) for name in (old, new))
     names = ("clean.mp4", "thumbnails.jpg", "original.json", "draft.json", "asset.json")
@@ -414,7 +415,10 @@ def carry_editor(
             if (source / CARRIED).exists() and not (source / "draft.json").exists():
                 # Remade twice without opening the editor in between.
                 target.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source / CARRIED, target / CARRIED)
+                carried = read_json(source / CARRIED)
+                if new_title:
+                    carried["draft"]["title"] = None
+                atomic_json(target / CARRIED, carried)
                 MediaStorage().save_editor(target)
                 return True
             if not all((source / n).exists() for n in names) or read_json(source / "asset.json").get("status") != "ready":
@@ -435,6 +439,10 @@ def carry_editor(
                 shutil.copy2(source / names[0], target / names[0])
             for name in names[1:-1]:
                 shutil.copy2(source / name, target / name)
+            if new_title:
+                draft = read_json(target / "draft.json")
+                draft["document"]["title"] = None
+                atomic_json(target / "draft.json", draft)
             # Last: it is what says "ready". Without the look's version it is refreshed when opened.
             asset = read_json(source / names[-1])
             atomic_json(target / names[-1], {key: value for key, value in asset.items() if key not in {"look", "camera"}})

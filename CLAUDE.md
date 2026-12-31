@@ -519,10 +519,12 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   (the DB drops transactions idle for 5 min, `idle_in_transaction_session_timeout`). The page follows it
   ("Refazendo o clipe 3 de 10…"); at the end the task gets its previous status back. A clip that fails keeps its
   old version. Deleting a task waits at most 5 s for its row lock, then answers 409.
-- "Editar título": `PATCH /tasks/{id}/clips/{clip_id}/title` `{"title": "..."}` (up to 64 letters, empty = no title) →
+- "Editar título": `PATCH /tasks/{id}/clips/{clip_id}/title` `{"title": "...", "style": {...}}` (up to 64 letters, empty = no title; `style` as in `title_styles.py`) →
   `ClipEditingMixin.change_clip_title` renders the same cuts again with exactly that text, no AI; `carry_editor` keeps
   what the editor had prepared and drafted for the clip. Not on clips joined in the editor (`combined_*`). A title typed here
-  stays in every later render even when the video was made with titles off (`generated_clips.title_shown`)
+  stays in every later render even when the video was made with titles off (`generated_clips.title_shown`). The style (band, place, colour, size,
+  duration) is kept for that clip alone (`generated_clips.title_style`, `editor_look.clip_title_style`; NULL = the video's)
+  and wins over a title left in the editor's draft
 - "Ajustar com IA": `POST /tasks/{id}/clips/{clip_id}/adjust` `{"instructions": "começa 3 s antes"}` → `ai.adjust_clip` returns new bounds/title/teaser (validated in `clip_review.apply_adjustment`, 15 s-3 min) and the clip is rendered again from the source (`ClipEditingMixin.adjust_clip_with_text`)
 - Assembly show ("Bastidores", `components/app/assembly-show.tsx`): the clip really being made. The render reports each
   stage through `ShowReporter` (`src/show.py`; Redis `show:{task}` + SSE `show`, read on page load from

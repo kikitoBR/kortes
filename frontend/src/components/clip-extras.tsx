@@ -36,6 +36,9 @@ interface ExtraClip {
   duration: number;
   clip_order: number;
   hook_title?: string | null;
+  /** Whether the title is drawn, and how, when this clip has its own answer (else the video's). */
+  title_shown?: boolean | null;
+  title_style?: Partial<TitleStyle> | null;
 }
 
 const COVER_MAX_TEXT = 60;
@@ -65,17 +68,21 @@ export function ClipCoverButton({ taskId, clip }: { taskId: string; clip: ExtraC
   const textTouched = useRef(false);
   const styleLoaded = useRef(false);
 
-  // The cover starts in the same style as the clip titles (Configurações).
+  // The cover starts in the same style as this clip's title, or the titles' own (Configurações).
   useEffect(() => {
     if (!open || styleLoaded.current) return;
     styleLoaded.current = true;
+    if (clip.title_style) {
+      setStyle(normalizeTitleStyle(clip.title_style));
+      return;
+    }
     fetch("/api/preferences", { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         if (data?.videoDefaults?.titleStyle) setStyle(normalizeTitleStyle(data.videoDefaults.titleStyle));
       })
       .catch(() => undefined);
-  }, [open]);
+  }, [open, clip.title_style]);
 
   // One server render per pause in the clicking, not one per click.
   useEffect(() => {
@@ -377,26 +384,52 @@ export function ClipPostTextsButton({ taskId, clip }: { taskId: string; clip: Ex
 /** Same limit as the server (clip_service.CLIP_TITLE_MAX_CHARS). */
 const CLIP_TITLE_MAX = 64;
 
-/** Type the title drawn on a ready clip; the server renders the same cuts again with it. */
+/** The title of a ready clip: its text, look and place. The server renders the same cuts again with it. */
 export function ClipTitleButton({
   taskId,
   clip,
+  videoStyle,
+  outputFormat,
   onChanged,
 }: {
   taskId: string;
   clip: ExtraClip;
+  /** How the video's titles look, for a clip without its own style. */
+  videoStyle?: Partial<TitleStyle> | null;
+  outputFormat?: string;
   onChanged: () => void | Promise<unknown>;
 }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
+  const [style, setStyle] = useState<TitleStyle>(DEFAULT_TITLE_STYLE);
+  const [picture, setPicture] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const saved = normalizeTitleStyle(clip.title_style ?? videoStyle);
+  // A frame of the clip behind the preview, unless its present title is burned in all along.
+  const clean = saved.duration === "start" || !clip.hook_title || clip.title_shown === false;
+  const frame =
+    clean && outputFormat !== "original"
+      ? `/api/tasks/${taskId}/clips/${clip.id}/cover?text=&look=natural&t=${Math.max(0, Math.min(clip.duration - 0.5, Math.max(6, clip.duration / 2))).toFixed(1)}`
+      : undefined;
+  useEffect(() => {
+    if (!open || !frame) return;
+    const image = new Image();
+    image.onload = () => setPicture(frame);
+    image.src = frame;
+    return () => {
+      image.onload = null;
+    };
+  }, [open, frame, clip.filename]);
 
   // Clips joined in the editor have no version without title to start from.
   if (clip.filename.startsWith("combined_")) return null;
 
   const show = () => {
     setTitle(clip.hook_title ?? "");
+    setStyle(saved);
+    setPicture(undefined);
     setError(null);
     setOpen(true);
   };
@@ -409,14 +442,14 @@ export function ClipTitleButton({
       const response = await fetch(`/api/tasks/${taskId}/clips/${clip.id}/title`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: title.trim() }),
+        body: JSON.stringify({ title: title.trim(), style }),
       });
-      if (!response.ok) throw new Error(await readError(response, "Não foi possível trocar o título."));
+      if (!response.ok) throw new Error(await readError(response, "Não foi possível salvar o título."));
       await onChanged();
-      toast.success(title.trim() ? "Título trocado." : "Título removido.");
+      toast.success(title.trim() ? "Título salvo." : "Título removido.");
       setOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Não foi possível trocar o título.");
+      setError(err instanceof Error ? err.message : "Não foi possível salvar o título.");
     } finally {
       setLoading(false);
     }
@@ -429,11 +462,11 @@ export function ClipTitleButton({
         Editar título
       </Button>
       <Dialog open={open} onOpenChange={(next) => !loading && setOpen(next)}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-3xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Título do clipe {clip.clip_order}</DialogTitle>
             <DialogDescription>
-              É o texto que aparece em cima do vídeo. Deixe vazio para tirar o título.
+              Mude o texto, o estilo e a posição. Vale só para este corte. Deixe o texto vazio para tirar o título.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -457,8 +490,16 @@ export function ClipTitleButton({
                 {title.length}/{CLIP_TITLE_MAX}
               </p>
             </div>
+            <TitleStylePicker
+              value={style}
+              onChange={setStyle}
+              outputFormat={outputFormat}
+              disabled={loading}
+              text={title}
+              image={picture}
+            />
             {error && <p className="text-sm text-destructive">{error}</p>}
-            <div className="flex items-center justify-between gap-3">
+            <div className="sticky -bottom-6 -mx-6 -mb-6 flex items-center justify-between gap-3 border-t bg-background px-6 py-4">
               <p className="text-xs text-muted-foreground">
                 {loading
                   ? "Refazendo o vídeo com o novo título. Pode levar 1 a 2 minutos."

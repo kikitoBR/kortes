@@ -371,15 +371,39 @@ def _best_path(
 
 
 def crop_centre(group: Sequence[Dict[str, Any]], face: int, crop_w: int) -> float:
-    """Where to centre the crop: on the face, or as little to the side as shows whole a neighbour the edge would cut."""
+    """Where to centre the crop: on the face, or as little to the side as shows whole a neighbour the edge would cut.
+
+    Never so far that whoever is talking leaves the picture: a neighbour that does not fit stays cut.
+    """
     who = group[face]
+    room = max(0.0, crop_w / 2 - 0.7 * who["w"])
     cut = []
     for i, other in enumerate(group):
         away = abs(other["cx"] - who["cx"])
         if i != face and away - other["w"] / 2 < crop_w / 2 < away + 0.7 * other["w"]:
             cut.append((away + 0.7 * other["w"] - crop_w / 2) * (1 if other["cx"] > who["cx"] else -1))
     # Cut on both sides: moving to one would only cut the other more.
-    return who["cx"] + (cut[0] if len(cut) == 1 else 0.0)
+    return who["cx"] + (cut[0] if len(cut) == 1 and abs(cut[0]) <= room else 0.0)
+
+
+def _beside(group: Sequence[Dict[str, Any]], face: int, start: float, end: float) -> List[Dict[str, Any]]:
+    """The person on screen from ``start`` to ``end`` (first in the list) and who is beside them for most of it.
+
+    Places are read from the looks where both are seen: over the whole scene the camera swings and people come in
+    late, and the crop moved aside for someone who was not there yet.
+    """
+    looks = {t: box for t, box in group[face]["faces"].items() if start <= t < end}
+    if not looks:
+        return [group[face]]
+    who = {**group[face], "w": float(np.median([box[2] for box in looks.values()]))}
+    near = [who]
+    for i, other in enumerate(group):
+        both = [t for t in other["faces"] if t in looks]
+        if i != face and len(both) * 2 >= len(looks):
+            away = np.median([_middle(other["faces"][t])[0] - _middle(looks[t])[0] for t in both])
+            width = np.median([other["faces"][t][2] for t in both])
+            near.append({**other, "cx": who["cx"] + float(away), "w": float(width)})
+    return near
 
 
 def talking_face_pieces(
@@ -420,7 +444,7 @@ def talking_face_pieces(
         group = people[shot]
         pieces: List[Piece] = []
         for start, end, face in parts:
-            shift = crop_centre(group, face, crop_w) - group[face]["cx"]
+            shift = crop_centre(_beside(group, face, start, end), 0, crop_w) - group[face]["cx"]
             seen = group[face]["faces"]
             near = [_middle(box)[0] for t, box in seen.items() if start <= t < end]
             centre = float(np.median(near)) if near else group[face]["cx"]

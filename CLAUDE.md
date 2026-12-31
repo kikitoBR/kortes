@@ -502,6 +502,8 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   `media/models/`, run with onnxruntime) looks at each face while it hears the voice, so no speaker labels are needed
   (Groq and Whisper write none). Changing person has a price, and never happens within 1 s of a scene cut; AssemblyAI's
   labels only make that price lower between turns; hair and clothes tell who is the same person in another angle.
+  The crop moves aside to show a neighbour whole only when they are there with whoever talks for most of that stretch
+  (`_beside`), and never so far that it cuts whoever talks (`crop_centre`): it did both and left clips with half a face.
   Each face is followed from look to look (`people_in_scene`):
   grouping by place on the screen made two people one when a handheld camera swings. Do not go back to rules about how much a mouth moves: tuned on one studio interview (95-99%), they got 62-72% on
   street interviews. The model, with nothing tuned: 96-100% on 6 street clips and 92-97% on 4 studio ones, against the

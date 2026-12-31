@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from src.media import reframing, talking_face
-from src.media.talking_face import FPS, crop_centre, follow_talker, people_in_scene, scenes, sound_features
+from src.media.talking_face import FPS, _beside, crop_centre, follow_talker, people_in_scene, scenes, sound_features
 
 CROP = 606
 LEFT = {"cx": 500.0, "cy": 300.0, "w": 180.0, "h": 180.0}
@@ -145,6 +145,30 @@ def test_a_neighbour_the_edge_would_cut_is_shown_whole_and_any_other_leaves_the_
     assert crop_centre([LEFT, RIGHT], 0, CROP) == 500.0  # far away: out of the picture
     assert crop_centre([LEFT, {**LEFT, "cx": 660.0}], 0, CROP) == 500.0  # already whole
     assert crop_centre([{**LEFT, "cx": 220.0}, LEFT, cut], 1, CROP) == 500.0  # one on each side
+
+
+def test_whoever_talks_is_never_cut_to_show_a_neighbour():
+    # A big face at the edge: to show it whole the crop would have to leave the one talking behind.
+    assert crop_centre([{**LEFT, "cx": 0.0, "w": 500.0}, LEFT], 1, CROP) == 500.0
+
+
+def test_the_crop_does_not_move_for_someone_who_is_not_there_yet():
+    # The one talking is in the middle; the camera turns at the end of the scene and shows a friend on the left.
+    def at(i):
+        swing = min(250, max(0, i - 29) * 60)
+        talker = (900.0 + swing, 200.0, 180.0, 180.0)
+        return [talker] if i < 30 else [(620.0 + swing, 200.0, 180.0, 180.0), talker]
+
+    group = people_in_scene([(i * 0.3, at(i)) for i in range(40)], (0.0, 12.0), CROP)
+    assert [round(person["support"], 2) for person in group] == [0.26, 1.0]
+
+    alone = _beside(group, 1, 0.0, 9.0)
+    assert len(alone) == 1
+    assert crop_centre(alone, 0, CROP) == group[1]["cx"]
+    # Once both are there the friend is shown whole, measured from where the one talking is then.
+    both = _beside(group, 1, 9.0, 12.0)
+    assert both[1]["cx"] - both[0]["cx"] == pytest.approx(-280)
+    assert crop_centre(both, 0, CROP) == pytest.approx(both[0]["cx"] - 280 - 126 + CROP / 2)
 
 
 def test_people_are_told_apart_while_the_camera_swings():

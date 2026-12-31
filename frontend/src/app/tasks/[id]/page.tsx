@@ -5,7 +5,7 @@ import { CaptionSizeControl } from "@/components/caption-size-control";
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { useTaskProgress } from "@/hooks/use-task-progress";
-import { StatusBadge, ACTIVE_TASK_STATUSES } from "@/components/app/status-badge";
+import { StatusBadge, ACTIVE_TASK_STATUSES, isTaskSettled } from "@/components/app/status-badge";
 import { getClipUrl, requestAction, downloadBlob, EXPORT_PRESETS } from "@/lib/clip-actions";
 import { trackClipExport } from "@/lib/clip-export-tracking";
 import { useParams, useRouter } from "next/navigation";
@@ -211,7 +211,7 @@ export default function TaskPage() {
 
   // Load publishing context once the task is done, then poll while a post is in flight.
   useEffect(() => {
-    if (!session?.user?.id || task?.status !== "completed") return;
+    if (!session?.user?.id || !isTaskSettled(task?.status)) return;
     void loadSocialContext();
   }, [session?.user?.id, task?.status, loadSocialContext]);
 
@@ -283,7 +283,7 @@ export default function TaskPage() {
           const clipsData = await clipsResponse.json();
           const nextClips = clipsData.clips || [];
           setClips((prev) => {
-            if (taskData.status === "completed") {
+            if (isTaskSettled(taskData.status)) {
               return nextClips;
             }
 
@@ -672,7 +672,7 @@ export default function TaskPage() {
       onOpen={() => setFocusIndex(index)}
       onDownload={() => handleDownloadClip(clip)}
       onDelete={readOnly ? undefined : () => setDeletingClipId(clip.id)}
-      editable={task?.status === "completed" && !readOnly}
+      editable={isTaskSettled(task?.status) && !readOnly}
     />
   );
 
@@ -760,12 +760,12 @@ export default function TaskPage() {
                 <RotateCcw className="size-4" />Retomar
               </Button>
             )}
-            {task.status === "completed" && clips.length > 0 && (
+            {isTaskSettled(task.status) && clips.length > 0 && (
               <>
                 <Button size="sm" variant="outline" onClick={() => setSettingsSheetOpen(true)}>
                   <Settings2 className="size-4" /><span className="hidden sm:inline">Restilizar</span>
                 </Button>
-                {isDesktop ? null : (
+                {isDesktop || task.status !== "completed" ? null : (
                   <div className="inline-flex items-center rounded-md border shadow-xs">
                     <Button size="sm" variant="ghost" className="rounded-r-none" onClick={handleCopyShareLink} disabled={shareState === "copying"} aria-live="polite">
                       {shareState === "copied" ? <Check className="size-4" /> : <Share2 className="size-4" />}
@@ -831,7 +831,7 @@ export default function TaskPage() {
           <KortesLoading className="min-h-[50vh]" size={72} />
         ) : task.status === "cancelled" && clips.length === 0 ? (
           <EmptyState icon={<PauseCircle className="size-7" />} title="Geração cancelada" body="Retome esta geração quando estiver pronto para continuar." />
-        ) : task.status === "error" ? (
+        ) : task.status === "error" && clips.length === 0 ? (
           <EmptyState tone="error" icon={<AlertCircle className="size-7" />} title="Falha no processamento" body="Ocorreu um erro ao processar o seu vídeo. Clique em Retomar para tentar novamente de onde parou ou tente outro vídeo.">
             <Button asChild variant="outline"><Link href="/"><ArrowLeft className="size-4" />Voltar ao início</Link></Button>
           </EmptyState>
@@ -841,6 +841,17 @@ export default function TaskPage() {
           </EmptyState>
         ) : (
           <>
+            {task.status !== "completed" ? (
+              <div className="mb-5 rounded-2xl border bg-muted/40 px-5 py-4" role="status">
+                <p className="text-sm font-semibold">
+                  {task.status === "cancelled" ? "Geração cancelada. Estes cortes já estavam prontos." : "A geração parou antes do fim. Estes cortes já estavam prontos."}
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {task.status === "error" && progressMessage ? `${progressMessage} ` : ""}
+                  {readOnly ? "" : "Você pode editar e baixar normalmente. “Retomar” faz os que faltam e mantém as suas edições."}
+                </p>
+              </div>
+            ) : null}
             {task.watermark_removable && !readOnly ? (
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand/30 bg-brand-soft/60 px-5 py-4">
                 <div>
@@ -888,13 +899,13 @@ export default function TaskPage() {
         index={focusIndex ?? 0}
         total={sortedClips.length}
         busy={focusedClip ? pendingAction === focusedClip.id : false}
-        editable={task?.status === "completed" && !readOnly}
+        editable={isTaskSettled(task?.status) && !readOnly}
         onNavigate={(delta) => setFocusIndex((i) => (i === null ? i : (i + delta + sortedClips.length) % sortedClips.length))}
         onClose={() => setFocusIndex(null)}
         onDownload={() => focusedClip && handleDownloadClip(focusedClip)}
         onDelete={readOnly ? undefined : () => { if (focusedClip) { setDeletingClipId(focusedClip.id); setFocusIndex(null); } }}
         hookTypeLabel={getHookTypeLabel}
-        actions={focusedClip && task?.status === "completed" ? (
+        actions={focusedClip && task && isTaskSettled(task.status) ? (
           <>
             <ClipCoverButton taskId={task.id} clip={focusedClip} />
             {!readOnly && (

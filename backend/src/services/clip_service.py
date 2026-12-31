@@ -204,6 +204,10 @@ class ClipEditingMixin:
         await self.task_repo.update_task_status(
             self.db, task_id, "processing", progress=0, progress_message=REGENERATION_MESSAGE
         )
+        # Kortes closed in the middle: the task goes back to this (desktop_recovery).
+        await self.task_repo.save_source_metadata(
+            self.db, task_id, {"status_before_remake": task.get("status") or "completed"}
+        )
         # Inside the edit: if queueing fails, the status change rolls back with it.
         await JobQueue.enqueue_job("regenerate_task_clips", task_id, task.get("status") or "completed", settings)
         return True
@@ -312,6 +316,7 @@ class ClipEditingMixin:
             relevance_score=clip.get("relevance_score", 0.5),
             reasoning=clip.get("reasoning") or "Split from original clip",
             clip_order=clip.get("clip_order", 1) + 1,
+            edited=True,
             virality_score=clip.get("virality_score", 0),
             hook_score=clip.get("hook_score", 0),
             engagement_score=clip.get("engagement_score", 0),

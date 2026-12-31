@@ -11,6 +11,7 @@ import subprocess
 import time
 import uuid
 
+from .. import source_parts
 from ..utils.async_helpers import run_in_thread
 from ..youtube_utils import (
     async_download_youtube_video,
@@ -165,6 +166,10 @@ class VideoService:
         """
         Download a YouTube video asynchronously.
         """
+        kept = await run_in_thread(source_parts.whole_video, get_youtube_video_id(url))
+        if kept:
+            logger.info("Using the copy of this video already on this PC: %s", kept.name)
+            return kept
         logger.info(f"Starting video download: {url}")
         video_path = await async_download_youtube_video(url, 3, task_id)
 

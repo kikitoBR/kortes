@@ -65,8 +65,9 @@ async def _recover(db, client, task_id: str) -> str:
     metadata = await TaskRepository.load_source_metadata(db, task_id)
 
     if str(task.get("progress_message") or "").startswith(REGENERATION_PREFIX):
+        previous = metadata.get("status_before_remake")
         await TaskRepository.update_task_status(
-            db, task_id, "completed", progress=100,
+            db, task_id, previous if previous in ("cancelled", "error") else "completed", progress=100,
             progress_message="O Kortes foi fechado enquanto refazia os clipes. Os que faltaram ficaram "
             "como estavam: aplique de novo para terminar.",
         )

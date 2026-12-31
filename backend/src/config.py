@@ -80,6 +80,11 @@ class Config:
         self.youtube_partial_download_min_seconds = max(
             0, int(env_or_default("YOUTUBE_PARTIAL_DOWNLOAD_MIN_SECONDS", "1200"))
         )
+        # Kortes Desktop keeps what it downloaded for a few days, so the editor opens
+        # without downloading it again (source_parts.py). 0 days = delete after the cut.
+        on_desktop = (os.getenv("KORTES_EDITION") or "").strip().lower() == "desktop"
+        self.source_parts_days = max(0, int(env_or_default("SOURCE_PARTS_DAYS", "7" if on_desktop else "0")))
+        self.source_parts_max_gb = max(1, int(env_or_default("SOURCE_PARTS_MAX_GB", "5")))
         # Final review: one AI call per rendered clip that fixes a weak hook,
         # missing context, a dead start or an ending cut mid-reaction.
         self.clip_review_enabled = self._get_bool_env("CLIP_REVIEW_ENABLED", True)

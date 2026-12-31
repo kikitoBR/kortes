@@ -58,7 +58,159 @@ def read_state(directory: Path):
     return state
 
 
+# What Chromium plays and seeks well as it is.
+COPY_CODECS = {"h264", "av1"}
+COPY_MAX_SIDE = 1920
+COPY_MAX_KEYFRAME_GAP = 9.0
+
+
+def _has_sound_of(file: Path, seconds: float) -> bool:
+    """The finished clip's sound is AAC and as long as the picture it would go with."""
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name,duration",
+         "-of", "json", str(file)],
+        capture_output=True, text=True, check=True, timeout=60,
+    )
+    found = json.loads(probe.stdout)["streams"]
+    return bool(found) and found[0]["codec_name"] == "aac" and abs(float(found[0]["duration"]) - seconds) < 0.1
+
+
+def encode_clean(source: Path, ranges, clean: Path, render_source=None, rendered: Path | None = None) -> bool:
+    """clean.mp4 for a clip of several cuts: they are joined in one encode, and the sound
+    comes levelled from the finished clip. False = the usual render, which levels it again."""
+    import tempfile
+    from ..media.ffmpeg import ffprobe_duration, render_source_ranges_ffmpeg
+    from ..media.timeline import hook_rewind_point
+
+    # The rewind beat after a teaser is only in the finished clip, never in the editor's picture.
+    if not rendered or hook_rewind_point(ranges) is not None:
+        return False
+    path, offset = render_source or (source, 0.0)
+    if min(start for start, _ in ranges) - offset < -0.05:
+        return False
+    try:
+        with tempfile.TemporaryDirectory(prefix="kortes_clean_", dir=clean.parent) as folder:
+            joined, made = Path(folder) / "joined.mp4", Path(folder) / "clean.mp4"
+            length = sum(end - start for start, end in ranges)
+            if len(ranges) == 1 and not _has_sound_of(rendered, length):
+                return False
+            cuts = [(max(0.0, start - offset), end - offset) for start, end in ranges]
+            if not render_source_ranges_ffmpeg(path, cuts, joined):
+                return False
+            if not _has_sound_of(rendered, ffprobe_duration(joined)):
+                return False
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-i", str(joined), "-i", str(rendered), "-map", "0:v:0",
+                 "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", str(made)],
+                capture_output=True, check=True, timeout=300,
+            )
+            made.replace(clean)
+        return True
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        logging.getLogger(__name__).info("The clip's sound cannot be reused; levelling it again", exc_info=True)
+        return False
+
+
+def copy_clean(source: Path, ranges, clean: Path, render_source=None, rendered: Path | None = None) -> bool:
+    """clean.mp4 without encoding the picture again (under 1 s instead of 10-20 s).
+
+    Only for a clip that is one straight stretch of the source: the file starts at the
+    keyframe before it and tells the player where the clip begins, exact to the frame. The
+    sound is taken from ``rendered``, the finished clip, already levelled (several seconds of
+    work); without one of the same length it is cut and levelled again. False = encode it (several cuts, a codec or
+    size the page does not play well, keyframes too far apart to seek).
+    """
+    import tempfile
+    from ..media.ffmpeg import (
+        audio_stream_map_args,
+        build_audio_output_args,
+        loudnorm_filter_for,
+        select_audio_stream_index,
+    )
+
+    if len(ranges) != 1:
+        return False
+    path, offset = render_source or (source, 0.0)
+    start, length = ranges[0][0] - offset, ranges[0][1] - ranges[0][0]
+    if start < -0.05 or length <= 0:
+        return False
+    cut = ["-ss", f"{max(0.0, start):.3f}", "-t", f"{length:.3f}", "-i", str(path)]
+
+    def run(*command):
+        return subprocess.run(command, capture_output=True, text=True, check=True, timeout=300).stdout
+
+    def probe(file, *entries):
+        return json.loads(run("ffprobe", "-v", "error", "-select_streams", "v:0", *entries, "-of", "json", str(file)))
+
+    try:
+        video = probe(path, "-show_streams")["streams"][0]
+        if (
+            video.get("codec_name") not in COPY_CODECS
+            or video.get("pix_fmt") != "yuv420p"
+            or max(video["width"], video["height"]) > COPY_MAX_SIDE
+            or any(data.get("rotation") for data in video.get("side_data_list", []))
+        ):
+            return False
+        audio = select_audio_stream_index(path)
+        with tempfile.TemporaryDirectory(prefix="kortes_copy_", dir=clean.parent) as folder:
+            sound, made = Path(folder) / "sound.wav", Path(folder) / "clean.mp4"
+            if audio is not None and rendered and _has_sound_of(rendered, length):
+                streams = ["-i", str(rendered), "-map", "0:v:0", "-map", "1:a:0", "-c", "copy"]
+            else:
+                levels = None
+                if audio is not None:
+                    run("ffmpeg", "-v", "error", "-y", *cut, "-map", f"0:a:{audio}", "-vn", str(sound))
+                    levels = loudnorm_filter_for(sound)
+                streams = [
+                    *audio_stream_map_args(audio), "-c:v", "copy",
+                    *build_audio_output_args(audio is not None, loudnorm_filter=levels),
+                ]
+            run("ffmpeg", "-v", "error", "-y", *cut, *streams, "-movflags", "+faststart", str(made))
+            checked = probe(made, "-show_streams", "-show_packets", "-show_entries", "packet=pts_time,flags")
+            if abs(float(checked["streams"][0]["duration"]) - length) > 0.15:
+                return False
+            keys = [float(p["pts_time"]) for p in checked["packets"] if "K" in p["flags"]]
+            if not keys or keys[0] > 0.05:
+                return False
+            if max(b - a for a, b in zip(keys, [*keys[1:], length])) > COPY_MAX_KEYFRAME_GAP:
+                return False
+            made.replace(clean)
+        return True
+    except (OSError, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError):
+        logging.getLogger(__name__).info("Clip cannot be copied for the editor; encoding it", exc_info=True)
+        return False
+
+
+def make_thumbnails(source: Path, duration: float, output: Path) -> None:
+    """The timeline's 12 pictures, each read on its own instead of decoding the whole clip."""
+    fit = "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    inputs, filters = [], []
+    for i in range(12):
+        inputs += ["-threads", "4", "-ss", f"{duration * i / 12:.3f}", "-i", str(source)]
+        filters.append(f"[{i}:v:0]trim=end_frame=1,{fit}[t{i}]")
+    row = "".join(f"[t{i}]" for i in range(12))
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex",
+                f"{';'.join(filters)};{row}hstack=inputs=12[row]", "-map", "[row]",
+                "-frames:v", "1", str(output),
+            ],
+            capture_output=True, check=True, timeout=120,
+        )
+    except subprocess.SubprocessError:
+        subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y", "-i", str(source), "-vf", f"fps={12 / duration},{fit},tile=12x1",
+                "-frames:v", "1", str(output),
+            ],
+            capture_output=True, check=True,
+        )
+
+
 def make_assets(directory: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
     import numpy as np
 
     source = directory / "clean.mp4"
@@ -85,8 +237,8 @@ def make_assets(directory: Path):
     fps = float(numerator) / max(1, float(denominator))
     duration = float(metadata["format"]["duration"])
     audio = any(stream["codec_type"] == "audio" for stream in metadata["streams"])
-    waveform = []
-    if audio:
+
+    def sound_wave():
         samples = subprocess.run(
             [
                 "ffmpeg",
@@ -107,27 +259,16 @@ def make_assets(directory: Path):
             check=True,
         )
         values = np.frombuffer(samples.stdout, dtype="float32")
-        waveform = [
+        return [
             round(float(np.max(np.abs(chunk))), 4) if len(chunk) else 0
             for chunk in np.array_split(values, 160)
         ]
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-y",
-            "-i",
-            str(source),
-            "-vf",
-            f"fps={12 / duration},scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2,tile=12x1",
-            "-frames:v",
-            "1",
-            str(directory / "thumbnails.jpg"),
-        ],
-        capture_output=True,
-        check=True,
-    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pictures = pool.submit(make_thumbnails, source, duration, directory / "thumbnails.jpg")
+        wave = pool.submit(sound_wave) if audio else None
+        pictures.result()
+        waveform = wave.result() if wave else []
     return {
         "status": "ready",
         "width": video["width"],
@@ -297,7 +438,17 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
                 )
             directory.mkdir(parents=True, exist_ok=True)
             clean = directory / "clean.mp4"
-            rendered = await run_in_thread(
+            output_format = source_settings.get("output_format")
+            # The webcam search reads frames with OpenCV, slow on a copied AV1 picture.
+            # Joined in the editor, a clip carries its own volume and speed, not the source's.
+            finished = caption_path if caption_path.is_file() and not filename.startswith("combined_") else None
+            rendered = output_format not in WEBCAM_OUTPUT_FORMATS and await run_in_thread(
+                copy_clean, source, ranges, clean, render_source, finished
+            )
+            rendered = rendered or await run_in_thread(
+                encode_clean, source, ranges, clean, render_source, finished
+            )
+            rendered = rendered or await run_in_thread(
                 create_optimized_clip,
                 source,
                 ranges[0][0],
@@ -312,7 +463,6 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
             )
             if not rendered:
                 raise ValueError("Não foi possível preparar o vídeo original")
-            output_format = source_settings.get("output_format")
 
             async def framing():
                 if output_format not in WEBCAM_OUTPUT_FORMATS:
@@ -615,6 +765,7 @@ async def combine_editor(ctx, task_id: str, clip_id: str, filename: str, job_id:
                         "Combined in the clip editor",
                         max(c["clip_order"] for c in clips) + 1,
                         clip_id=new_id,
+                        edited=True,
                     )
                     if reference != str(clip_path):
                         from ..repositories.media_repository import queue_delete

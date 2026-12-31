@@ -8,6 +8,7 @@ import re
 
 from sqlalchemy import text
 
+from .. import source_parts
 from ..database import AsyncSessionLocal
 from ..media_storage import MediaStorage, VIDEO_SUFFIXES, STORAGE_ERRORS, is_s3
 from botocore.exceptions import ClientError
@@ -123,6 +124,8 @@ def orphan_candidates(storage: MediaStorage):
         for path in entries(root):
             if modified(path) >= cutoff:
                 continue
+            if source_parts.keeping() and source_parts.WHOLE_VIDEO.fullmatch(path.name):
+                continue  # kept longer for the editor (source_parts.prune)
             if path.is_file() and re.fullmatch(r"[A-Za-z0-9_-]{11}\.(?:mp4|webm|mkv|m4a|transcription\.mp3|whisper_parts\.json|assemblyai\.mp3|part)", path.name):
                 yield str(path), False
             # Reclaim legacy temporary files after upgrades; these are not provider options.
@@ -224,6 +227,7 @@ async def cleanup_media(ctx):
     async with AsyncSessionLocal() as db:
         await drain_deletions(db, storage)
         await cleanup_upload_sessions(db, storage)
+    await run_in_thread(source_parts.prune)
     await run_in_thread(storage.sweep_cache)
     await run_in_thread(storage.sync_source_metadata)
     await run_in_thread(storage.sync_editor_drafts)

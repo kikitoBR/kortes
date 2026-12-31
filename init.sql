@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS generated_clips (
     shareability_score INTEGER DEFAULT 0,
     hook_type VARCHAR(50),
     hook_title VARCHAR(200),         -- AI-written on-screen headline
+    edited BOOLEAN NOT NULL DEFAULT FALSE, -- changed by the person: "Retomar" keeps it
 
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP

@@ -427,7 +427,7 @@ async def test_process_task_clears_existing_clips_before_rendering():
     )
 
     service.clip_repo.get_clips_by_task = AsyncMock(
-        return_value=[{"id": "old-1", "clip_order": 1, "start_time": "00:05", "end_time": "00:15"}]
+        return_value=[{"id": "old-1", "clip_order": 1, "start_time": "05:05", "end_time": "05:15"}]
     )
 
     await service.process_task(
@@ -455,7 +455,7 @@ async def test_process_task_rerun_keeps_clips_already_rendered():
     service.video_service.process_video_complete.return_value["segments_to_render"] = segments
     service.clip_repo.get_clips_by_task = AsyncMock(return_value=[
         {"id": "done-1", "clip_order": 1, "start_time": "00:00", "end_time": "00:10"},
-        {"id": "stale-2", "clip_order": 2, "start_time": "00:21", "end_time": "00:30"},
+        {"id": "stale-2", "clip_order": 2, "start_time": "00:28", "end_time": "00:38"},
     ])
     service.clip_repo.create_clip = AsyncMock(side_effect=["new-2", "new-3"])
 
@@ -615,16 +615,20 @@ async def test_each_clip_announces_its_assembly_for_the_show():
     show.finish.assert_awaited_once()
 
 
-def test_reusable_clip_ids_match_order_and_moment():
+def test_reusable_clip_ids_match_the_moment():
     segments = [
         {"start_time": "00:00", "end_time": "00:10"},
         {"start_time": "00:20", "end_time": "00:30"},
     ]
     existing = [
         {"id": "a", "clip_order": 1, "start_time": "00:00", "end_time": "00:10"},
-        {"id": "b", "clip_order": 3, "start_time": "00:20", "end_time": "00:30"},
+        # The Revisor or an edit moved it and a split changed its place: still the same moment.
+        {"id": "b", "clip_order": 3, "start_time": "00:17", "end_time": "00:27"},
+        {"id": "b2", "clip_order": 4, "start_time": "00:27", "end_time": "00:30"},
+        {"id": "joined", "clip_order": 5, "start_time": "00:00", "end_time": "00:30", "filename": "combined_x.mp4"},
+        {"id": "other", "clip_order": 2, "start_time": "00:27", "end_time": "00:50"},
     ]
-    assert task_service_module.reusable_clip_ids(existing, segments) == {0: "a"}
+    assert task_service_module.reusable_clip_ids(existing, segments) == {0: "a", 1: "b"}
     assert task_service_module.reusable_clip_ids([], segments) == {}
     assert task_service_module.clip_progress_message(4, 10, 3) == (
         "Criando o clipe 5 de 10... 3 falharam e foram pulados."
@@ -924,3 +928,29 @@ async def test_personalized_run_is_not_reported_as_a_cache_hit():
     )
     await service.process_task(task_id="task-1", url="upload://test.mp4", source_type="upload", user_id="user-1")
     assert service.task_repo.update_task_runtime_metadata.await_args_list[0].kwargs["cache_hit"] is True
+
+
+@pytest.mark.asyncio
+async def test_process_task_rerun_keeps_what_the_person_edited():
+    service = build_task_service()
+    service.video_service.process_video_complete.return_value["segments_to_render"] = [
+        {"start_time": "01:00", "end_time": "01:40"},
+        {"start_time": "02:00", "end_time": "02:40"},
+        {"start_time": "03:00", "end_time": "03:40"},
+    ]
+    # Cancelled with clips 1 and 3 ready; the first was split and trimmed meanwhile.
+    service.clip_repo.get_clips_by_task = AsyncMock(return_value=[
+        {"id": "one", "clip_order": 1, "start_time": "00:52", "end_time": "01:25", "edited": True},
+        {"id": "one-b", "clip_order": 2, "start_time": "01:25", "end_time": "01:40", "edited": True},
+        {"id": "three", "clip_order": 3, "start_time": "03:00", "end_time": "03:40"},
+        {"id": "junk", "clip_order": 4, "start_time": "09:00", "end_time": "09:40"},
+    ])
+    service.clip_repo.set_clip_orders = AsyncMock()
+    service.clip_repo.create_clip = AsyncMock(return_value="two")
+
+    await service.process_task(task_id="task-1", url="https://www.youtube.com/watch?v=demo", source_type="youtube")
+
+    service.clip_repo.delete_clip.assert_awaited_once_with(service.db, "junk")
+    service.clip_repo.set_clip_orders.assert_awaited_once_with(service.db, {"one": 1, "three": 3, "one-b": 4})
+    assert [call.args[2] for call in service.video_service.create_single_clip.await_args_list] == [1]
+    assert service.task_repo.update_task_clips.await_args.args[2] == ["one", "two", "three", "one-b"]

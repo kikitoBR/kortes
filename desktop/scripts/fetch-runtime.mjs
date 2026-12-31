@@ -36,6 +36,13 @@ const PARTS = [
     keep: ["bin", "LICENSE"],
     drop: ["bin/ffplay.exe"], // a video player; Kortes only needs ffmpeg and ffprobe
     check: "bin/ffmpeg.exe",
+    // The same release's full build reads AV1, what YouTube sends, with dav1d: almost 4x
+    // faster than the essentials build's libaom. Only ffmpeg.exe is taken from it (ffprobe
+    // decodes nothing), so the package grows by one file.
+    replace: {
+      url: "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build.zip",
+      files: ["bin/ffmpeg.exe"],
+    },
   },
   {
     // yt-dlp runs YouTube's JavaScript challenge with it (MIT license).
@@ -72,22 +79,25 @@ function onlyChild(dir) {
     : dir;
 }
 
+async function unpack(name, url, inner) {
+  fs.mkdirSync(downloads, { recursive: true });
+  const zip = path.join(downloads, path.basename(new URL(url).pathname));
+  await download(url, zip);
+  const sha = createHash("sha256").update(fs.readFileSync(zip)).digest("hex");
+  console.log(`${name}: sha256 ${sha}`);
+  const staging = path.join(downloads, `${name}-extract`);
+  fs.rmSync(staging, { recursive: true, force: true });
+  extract(zip, staging);
+  return { staging, source: inner ? path.join(staging, inner) : onlyChild(staging) };
+}
+
 async function fetchPart(part) {
   const target = path.join(root, part.name);
   if (fs.existsSync(path.join(target, part.check))) {
     console.log(`${part.name}: já existe`);
     return;
   }
-  fs.mkdirSync(downloads, { recursive: true });
-  const zip = path.join(downloads, path.basename(new URL(part.url).pathname));
-  await download(part.url, zip);
-  const sha = createHash("sha256").update(fs.readFileSync(zip)).digest("hex");
-  console.log(`${part.name}: sha256 ${sha}`);
-
-  const staging = path.join(downloads, `${part.name}-extract`);
-  fs.rmSync(staging, { recursive: true, force: true });
-  extract(zip, staging);
-  const source = part.inner ? path.join(staging, part.inner) : onlyChild(staging);
+  const { staging, source } = await unpack(part.name, part.url, part.inner);
 
   fs.rmSync(target, { recursive: true, force: true });
   fs.mkdirSync(target, { recursive: true });
@@ -107,6 +117,11 @@ async function fetchPart(part) {
     } else {
       fs.rmSync(path.join(target, unused), { recursive: true, force: true });
     }
+  }
+  if (part.replace) {
+    const other = await unpack(`${part.name}-replace`, part.replace.url);
+    for (const file of part.replace.files) fs.cpSync(path.join(other.source, file), path.join(target, file));
+    fs.rmSync(other.staging, { recursive: true, force: true });
   }
   if (!fs.existsSync(path.join(target, part.check))) throw new Error(`${part.name}: ${part.check} não encontrado`);
   console.log(`${part.name}: pronto em ${target}`);

@@ -13,6 +13,7 @@ import logging
 from pathlib import Path
 from typing import Optional, Tuple
 
+from .. import source_parts
 from ..config import get_config
 from ..media.ffmpeg import known_source_duration
 from ..media.transcription import update_transcript_cache
@@ -86,7 +87,11 @@ class ClipSource:
             return (self.full_video, 0.0)
         if not self.sections:
             return None
-        section = await run_in_thread(download_youtube_section, self.url, start, end)
+        section = await run_in_thread(source_parts.find, self.video_id, start, end)
+        if not section:
+            section = await run_in_thread(download_youtube_section, self.url, start, end)
+            if section:
+                await run_in_thread(source_parts.remember, start, end, section)
         if section:
             path, offset, duration = section
             if duration and not known_source_duration(self.timing_path):
@@ -97,8 +102,8 @@ class ClipSource:
         return (full, 0.0)
 
     def release(self, render_source: Optional[RenderSource]) -> None:
-        """Delete a section file once its clip is rendered."""
-        if not render_source:
+        """Delete a section file once its clip is rendered (the desktop keeps it for the editor)."""
+        if not render_source or source_parts.keeping():
             return
         path = Path(render_source[0])
         if path != self.full_video and path.parent.name == "sections":

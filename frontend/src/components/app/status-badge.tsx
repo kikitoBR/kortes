@@ -2,6 +2,11 @@ import { cn } from "@/lib/utils";
 
 export const ACTIVE_TASK_STATUSES = ["queued", "processing"];
 export const RESUMABLE_TASK_STATUSES = ["cancelled", "error"];
+
+/** Nothing is being made any more: the clips that are ready can be edited (the backend accepts it in all three). */
+export function isTaskSettled(status?: string | null) {
+  return status === "completed" || RESUMABLE_TASK_STATUSES.includes(status ?? "");
+}
 const styles: Record<string, [string, string]> = {
   completed: ["Concluído", "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"],
   processing: ["Processando", "bg-sky-500/10 text-sky-700 dark:text-sky-400"],

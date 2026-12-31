@@ -21,6 +21,7 @@ import requests
 import yt_dlp
 
 from .apify_youtube_downloader import ApifyDownloadError, download_video_via_apify
+from . import source_parts
 from .config import get_config
 
 logger = logging.getLogger(__name__)
@@ -947,6 +948,8 @@ def cleanup_downloaded_files(video_id: str, source_path: Optional[Path] = None):
     for file_path in temp_dir.glob(f"{video_id}.*"):
         if file_path.name in (f"{video_id}.transcript_cache.json", f"{video_id}.whisper_parts.json"):
             continue  # word timings, and a transcription to go on from
+        if not provider_dir and file_path.name == f"{video_id}.mp4" and source_parts.keeping():
+            continue  # the editor opens from it; source_parts.prune deletes it later
         try:
             if file_path.is_file():
                 file_path.unlink()

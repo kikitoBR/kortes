@@ -180,6 +180,11 @@ export function useEditor(endpoint: string) {
     mounted.current = true;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
+    // Ready in a second or two when the clip's video is on this PC: ask often at first.
+    const since = Date.now();
+    const again = () => {
+      timer = setTimeout(load, Date.now() - since < 15000 ? 400 : 1500);
+    };
     async function load() {
       try {
         const state = await editorRequest<EditorState>(endpoint);
@@ -187,11 +192,11 @@ export function useEditor(endpoint: string) {
         setAsset(state);
         if (state.status === "unprepared") {
           await editorRequest(`${endpoint}/prepare`, "POST");
-          if (!stopped) timer = setTimeout(load, 1500);
+          if (!stopped) again();
           return;
         }
         if (state.status === "preparing") {
-          timer = setTimeout(load, 1500);
+          again();
           return;
         }
         if (state.status === "failed") {

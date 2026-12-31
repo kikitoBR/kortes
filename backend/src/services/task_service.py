@@ -35,6 +35,7 @@ from ..clip_cleanup import normalize_clip_cleanup_settings
 from ..ai import TRANSCRIPT_ANALYSIS_CACHE_VERSION, clip_min_seconds, review_clip
 from ..clip_review import apply_review, build_review_prompt
 from ..failures import user_message
+from ..media.timeline import parse_timestamp_to_seconds
 from ..media.voice_energy import energy_zscores, measure_voice_energy
 from ..clip_source_map import load_clip_caption_settings
 from ..media_storage import MediaStorage, media_work
@@ -45,6 +46,16 @@ logger = logging.getLogger(__name__)
 PROCESSING_CACHE_VERSION = "20260319_grounded_segments_v1"
 
 
+def _moment(item: Dict[str, Any]) -> Tuple[float, float]:
+    try:
+        return (
+            parse_timestamp_to_seconds(str(item.get("start_time"))),
+            parse_timestamp_to_seconds(str(item.get("end_time"))),
+        )
+    except (TypeError, ValueError):
+        return (0.0, 0.0)
+
+
 def reusable_clip_ids(
     existing_clips: List[Dict[str, Any]], segments: List[Dict[str, Any]]
 ) -> Dict[int, str]:
@@ -52,18 +63,27 @@ def reusable_clip_ids(
 
     A rerun (worker restart mid-render, or "Retomar") keeps those clips and
     renders only the missing ones instead of starting the whole batch over.
+    The Revisor and the person's edits move a clip's start and end, so it is the
+    same moment when they share at least half of the shorter one.
     """
-    by_order = {clip.get("clip_order"): clip for clip in existing_clips}
-    kept: Dict[int, str] = {}
+    clips = [
+        (str(clip["id"]), *_moment(clip))
+        for clip in existing_clips
+        # Joined in the editor from other clips: its times are its own, not the video's.
+        if clip.get("id") and not str(clip.get("filename") or "").startswith("combined_")
+    ]
+    pairs = []
     for index, segment in enumerate(segments):
-        clip = by_order.get(index + 1)
-        if (
-            clip
-            and clip.get("id")
-            and clip.get("start_time") == segment.get("start_time")
-            and clip.get("end_time") == segment.get("end_time")
-        ):
-            kept[index] = str(clip["id"])
+        start, end = _moment(segment)
+        for clip_id, clip_start, clip_end in clips:
+            shorter = min(end - start, clip_end - clip_start)
+            shared = min(end, clip_end) - max(start, clip_start)
+            if shorter > 0 and shared >= shorter / 2:
+                pairs.append((-shared, index, clip_id))
+    kept: Dict[int, str] = {}
+    for _shared, index, clip_id in sorted(pairs):
+        if index not in kept and clip_id not in kept.values():
+            kept[index] = clip_id
     return kept
 
 
@@ -634,18 +654,29 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
             clips_output_dir.mkdir(parents=True, exist_ok=True)
 
             # A rerun of this task (worker restart, "Retomar") keeps the clips an
-            # earlier run already finished for the same moments; every other
-            # earlier row is replaced so clips never pile up as duplicates.
+            # earlier run already finished for the same moments, and any other one
+            # the person edited (placed after the video's own); every other earlier
+            # row is replaced so clips never pile up as duplicates.
             async with self._processing_transaction(task_id):
                 await check_cancelled()
                 existing_clips = await self.clip_repo.get_clips_by_task(self.db, task_id)
                 reused = reusable_clip_ids(existing_clips, segments_to_render)
                 kept_ids = set(reused.values())
+                extra_ids: List[str] = []
                 for clip in existing_clips:
-                    if str(clip["id"]) not in kept_ids:
+                    if str(clip["id"]) in kept_ids:
+                        continue
+                    if clip.get("edited"):
+                        extra_ids.append(str(clip["id"]))
+                    else:
                         await self.clip_repo.delete_clip(self.db, clip["id"])
+                orders = {clip_id: index + 1 for index, clip_id in reused.items()}
+                orders.update({clip_id: total_clips + n for n, clip_id in enumerate(extra_ids, start=1)})
+                current = {str(clip["id"]): clip.get("clip_order") for clip in existing_clips}
+                if any(current[clip_id] != order for clip_id, order in orders.items()):
+                    await self.clip_repo.set_clip_orders(self.db, orders)
                 await self.task_repo.update_task_clips(
-                    self.db, task_id, [reused[index] for index in sorted(reused)]
+                    self.db, task_id, [reused[index] for index in sorted(reused)] + extra_ids
                 )
             if reused:
                 logger.info(
@@ -794,7 +825,10 @@ class TaskService(QueuedClipRenderMixin, ClipEditingMixin):
                     clip_id = await self._create_clip_row(task_id, clip_info, i)
 
                     # Update task's clip IDs array
-                    await self.task_repo.update_task_clips(self.db, task_id, [*clip_ids, clip_id])
+                    later = [reused[n] for n in sorted(reused) if n > i]
+                    await self.task_repo.update_task_clips(
+                        self.db, task_id, [*clip_ids, clip_id, *later, *extra_ids]
+                    )
 
                     await check_cancelled()
                 pending_clip_path = None

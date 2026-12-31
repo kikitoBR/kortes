@@ -275,6 +275,11 @@ def free_disk_bytes(folder: str) -> Optional[int]:
 def require_free_disk(folder: str) -> None:
     """Raises SetupError when the disk is too full for a new video or live."""
     free = free_disk_bytes(folder)
+    if free is not None and free < MIN_FREE_BYTES:
+        from .source_parts import prune  # videos kept only to open the editor faster
+
+        prune()
+        free = free_disk_bytes(folder)
     if free is None or free >= MIN_FREE_BYTES:
         return
     drive = Path(folder).resolve().drive or "O disco"

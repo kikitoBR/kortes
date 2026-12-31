@@ -41,6 +41,7 @@ class ClipRepository:
         hook_type: Optional[str] = None,
         hook_title: Optional[str] = None,
         clip_id: Optional[str] = None,
+        edited: bool = False,
     ) -> str:
         """Create a new clip record and return its ID."""
         previous = await db.execute(sa_text(
@@ -72,12 +73,12 @@ class ClipRepository:
                         (id, task_id, filename, file_path, start_time, end_time, duration,
                          text, relevance_score, reasoning, clip_order,
                          virality_score, hook_score, engagement_score, value_score, shareability_score, hook_type,
-                         hook_title, created_at)
+                         hook_title, edited, created_at)
                         VALUES
                         (:id, :task_id, :filename, :file_path, :start_time, :end_time, :duration,
                          :text, :relevance_score, :reasoning, :clip_order,
                          :virality_score, :hook_score, :engagement_score, :value_score, :shareability_score, :hook_type,
-                         :hook_title, NOW())
+                         :hook_title, :edited, NOW())
                         ON CONFLICT (task_id, clip_order) DO UPDATE SET
                             filename = EXCLUDED.filename,
                             file_path = EXCLUDED.file_path,
@@ -94,6 +95,7 @@ class ClipRepository:
                             shareability_score = EXCLUDED.shareability_score,
                             hook_type = EXCLUDED.hook_type,
                             hook_title = EXCLUDED.hook_title,
+                            edited = EXCLUDED.edited,
                             updated_at = NOW()
                         RETURNING id
                     """),
@@ -106,6 +108,7 @@ class ClipRepository:
                         "shareability_score": shareability_score,
                         "hook_type": hook_type,
                         "hook_title": hook_title,
+                        "edited": edited,
                     },
                 )
         except DBAPIError as exc:
@@ -149,7 +152,7 @@ class ClipRepository:
                         SELECT id, filename, file_path, start_time, end_time, duration,
                                text, relevance_score, reasoning, clip_order, created_at,
                                virality_score, hook_score, engagement_score, value_score, shareability_score, hook_type,
-                               hook_title
+                               hook_title, edited
                         FROM generated_clips
                         WHERE task_id = :task_id
                         ORDER BY clip_order ASC
@@ -193,6 +196,7 @@ class ClipRepository:
                     "shareability_score": getattr(row, "shareability_score", 0) or 0,
                     "hook_type": getattr(row, "hook_type", None),
                     "hook_title": getattr(row, "hook_title", None),
+                    "edited": bool(getattr(row, "edited", False)),
                 }
             )
 
@@ -316,7 +320,7 @@ class ClipRepository:
         duration: float,
         text: str,
     ) -> None:
-        """Update core clip metadata and file path."""
+        """Save the person's new version of a clip (moment, text and file)."""
         rows = await db.execute(sa_text(
             "SELECT id, task_id, filename, file_path FROM generated_clips WHERE id = :clip_id"
         ), {"clip_id": clip_id})
@@ -336,6 +340,7 @@ class ClipRepository:
                     end_time = :end_time,
                     duration = :duration,
                     text = :text,
+                    edited = TRUE,
                     updated_at = NOW()
                 WHERE id = :clip_id
                 """
@@ -380,6 +385,21 @@ class ClipRepository:
                 {"id": row.id},
             )
 
+
+    @staticmethod
+    async def set_clip_orders(db: AsyncSession, orders: Dict[str, int]) -> None:
+        """Place clips at new positions. The order is unique per task, so they step aside first."""
+        for clip_id, order in orders.items():
+            await db.execute(
+                sa_text("UPDATE generated_clips SET clip_order = :clip_order WHERE id = :id"),
+                {"clip_order": -order, "id": clip_id},
+            )
+        for clip_id, order in orders.items():
+            await db.execute(
+                sa_text("UPDATE generated_clips SET clip_order = :clip_order WHERE id = :id"),
+                {"clip_order": order, "id": clip_id},
+            )
+        await commit_unless_editing(db)
 
     @staticmethod
     async def reorder_task_clips(db: AsyncSession, task_id: str) -> None:

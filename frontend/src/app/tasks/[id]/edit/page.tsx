@@ -4,6 +4,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { PageError, PageLoading } from "@/components/app/page-state";
 import { Button } from "@/components/ui/button";
+import { isTaskSettled } from "@/components/app/status-badge";
 import { EditorWorkspace } from "@/components/editor/editor-workspace";
 import { editorRequest } from "@/components/editor/use-editor";
 import type { ClipSummary } from "@/components/editor/export-panel";
@@ -27,7 +28,7 @@ export default function TaskEditPage() {
           status: string;
         }>(`/api/tasks/${id}`);
         setTask(next);
-        if (next.status === "completed") {
+        if (isTaskSettled(next.status)) {
           const result = await editorRequest<{ clips: ClipSummary[] }>(
             `/api/tasks/${id}/clips`,
           );
@@ -57,11 +58,11 @@ export default function TaskEditPage() {
   if (loading) return <PageLoading />;
   if (error) return <PageError message={error} retry={() => void load()} />;
   const clip = clips.find((c) => c.id === selected);
-  if (!clip || task?.status !== "completed")
+  if (!clip || !isTaskSettled(task?.status))
     return (
       <div className="max-w-lg mx-auto px-4 py-24 text-center space-y-4">
         <h1 className="text-xl font-semibold">
-          {task?.status !== "completed"
+          {!isTaskSettled(task?.status)
             ? "Seus clipes ainda estão sendo processados"
             : "Nenhum clipe para editar ainda"}
         </h1>

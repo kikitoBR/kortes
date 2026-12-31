@@ -25,6 +25,7 @@ from ...utils.async_helpers import run_in_thread
 
 from ...repositories.generation_allowance_guard import generation_allowance_guard, GenerationAllowanceBusy
 from ...repositories.task_run_guard import task_run_guard, TaskRunBusy
+from ...repositories.clip_repository import ClipRepository
 from ...repositories.task_repository import TaskRepository
 from ...database import get_db
 from ...database import AsyncSessionLocal
@@ -1828,10 +1829,14 @@ async def _claim_again(db: AsyncSession, task_id: str, source_url: str, source_t
     if claim.get("job"):
         metadata["cut_job"] = claim["job"]
     if claim["pro"]:
-        # On a paid plan now: no mark and no limit from here on.
-        for key in ("watermark", "free_source", "free_clips"):
+        # On a paid plan now: no mark and no limit from here on. Cuts already made keep their
+        # mark, so the task remembers it and the page offers to remake them without it.
+        gone = ["free_source", "free_clips"]
+        if not await ClipRepository.get_clips_count(db, task_id):
+            gone.append("watermark")
+        for key in gone:
             metadata.pop(key, None)
-        await TaskRepository.remove_source_metadata(db, task_id, ["watermark", "free_source", "free_clips"])
+        await TaskRepository.remove_source_metadata(db, task_id, gone)
         if isinstance(live_options, dict):
             live_options.pop("watermark", None)
             live_options.pop("max_clips", None)

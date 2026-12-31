@@ -96,7 +96,7 @@ utils/               → Thread pool helpers for blocking operations (async_help
    - Optional B-roll overlays (Pexels API)
    - Caption templates with animation styles
 5. **Review** → `CLIP_REVIEW_ENABLED` (default on): one AI call per clip (`ai.review_clip`, rules in `clip_review.py`, from SHARINGAN) reads the transcript before/inside/after with peaks; weak hook → new teaser, missing context → start up to 15 s earlier, dead start → up to 8 s later, cut ending → up to 8 s later, weak title → new `hook_title`. It reads only the transcript, so it runs **before** the render (`TaskService._review_segment`, also in the live worker) and its fixes go into the one render; any failure keeps the chosen moment. Audio is levelled to -14 LUFS in two passes (`loudnorm_filter_for`). The final encode is libx264 `veryfast` CRF 18 (`FINAL_VIDEO_PRESET`/`FINAL_VIDEO_CRF` in `media/common.py`): measured equal to the old `medium` CRF 19 in about half the time. The intermediate cut it starts from is `ultrafast` CRF 12 (`INTERMEDIATE_PRESET`): 2.7x faster than `veryfast` CRF 16 at the same SSIM
-6. **Storage** → Clips to `{TEMP_DIR}/clips/`, metadata to PostgreSQL. Each clip is saved and pushed to the page (SSE `clip_ready`) as soon as it renders; a failed clip is skipped and counted in the progress line. A rerun of the same task (worker restart, "Retomar") keeps clips already rendered for the same moments (`reusable_clip_ids` in `task_service.py`)
+6. **Storage** → Clips to `{TEMP_DIR}/clips/`, metadata to PostgreSQL. Each clip is saved and pushed to the page (SSE `clip_ready`) as soon as it renders; a failed clip is skipped and counted in the progress line. A rerun of the same task (worker restart, "Retomar") keeps clips already rendered for the same moments (`reusable_clip_ids` in `task_service.py`: sharing half of the shorter one, since the Revisor and edits move a clip) and every clip the person edited (`generated_clips.edited`). Ready clips are editable once nothing is running: completed, cancelled or error (`isTaskSettled`)
 7. **Render queue** → with `CLIP_RENDER_QUEUE=true` (set by docker-compose) the task's job stops after the analysis and hands the moments to `services/clip_render_queue.py`: a plan in Redis (`render_plan:{task}`, with a run id) and one arq job `render_clip` per clip on queue `supoclip_render`, served by the `render-worker` service (`workers/render.py`, `RENDER_MAX_JOBS` default 1: one clip gets the whole machine). Each clip job queues the task's next clip when it starts, so a task keeps one clip waiting and users' tasks take turns clip by clip. The last clip completes the task (email, source cleanup, show end). A worker that vanishes loses nothing: arq reruns a job cancelled by shutdown, and a crashed worker's job after `RENDER_JOB_TIMEOUT_SECONDS`; a per-clip Redis claim keeps a rerun from saving the clip twice; a job from an older run ("Retomar") does nothing. Helper machines run only the render worker against the same Redis, PostgreSQL and media storage
 
 ### Live clipping (`src/live/`, `workers/live.py`)
@@ -525,8 +525,16 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
 - **Clip end:** `extend_keep_ranges_to_sentence_boundary` looks up to 6 s ahead for the close of the sentence, else stops
   at a comma, a breath or a whole word; the padding never reaches the next word. Ranges handed to `create_optimized_clip`
   are final (it does not extend them again), so the saved record matches the file.
-- Editor preparation (`prepare_editor`) re-renders each clip's source minutes once (`clean.mp4`, the export master) plus
-  thumbnails, waveform and the gameplay framing. Opening a clip also prepares the next `EDITOR_PREFETCH_CLIPS`
+- Editor preparation (`prepare_editor`) makes each clip's source minutes once (`clean.mp4`, the export master) plus
+  thumbnails, waveform and the gameplay framing. A clip of one straight stretch is copied, not encoded (`copy_clean`:
+  H.264/AV1 up to 1080p, exact to the frame through the mp4 edit list; not in webcam layouts, whose search reads frames
+  with OpenCV); several cuts are joined in one encode (`encode_clean`). Both take the levelled sound from the finished
+  clip when its length matches. Measured on a 2min14 YouTube clip: 31 s → 3 s; 4 cuts, 1 min: 17 s → 8 s.
+- **Downloaded video stays on the PC** (`source_parts.py`, desktop only: `SOURCE_PARTS_DAYS` 7, `SOURCE_PARTS_MAX_GB` 5,
+  all of it goes when the disk has under 5 GB): each clip's section and whole videos under 20 min, so the editor,
+  "Retomar" and adjustments do not download from YouTube again (8-30 s, and it sometimes refuses).
+- The installer's `ffmpeg.exe` is the full build (`fetch-runtime.mjs` `replace`): it reads AV1, what YouTube sends, with
+  dav1d; the essentials build has only libaom, almost 4x slower, which also slowed every clip. Opening a clip also prepares the next `EDITOR_PREFETCH_CLIPS`
   (default 2) in list order, one job at a time (`prefetch_next_clip`); opening an already prepared clip moves the
   window forward (the page calls `/editor/prepare` on ready clips too).
 - **Video defaults** (Configurações → "Padrões para novos vídeos", `users.video_defaults` JSONB, camelCase keys,

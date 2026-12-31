@@ -315,6 +315,14 @@ async def check_live_schedules(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # Worker configuration for arq
+async def warm_up(ctx):
+    """Load the video modules before the first job, so the first editor opens 3-6 s sooner."""
+    import importlib
+    import threading
+
+    threading.Thread(target=importlib.import_module, args=("src.services.task_service",), daemon=True).start()
+
+
 class WorkerSettings:
     """Configuration for arq worker."""
 
@@ -335,6 +343,7 @@ class WorkerSettings:
         # frees up; a dead job's post is failed by the stale-publishing sweep.
         func(publish_social_post, timeout=PUBLISH_JOB_TIMEOUT_SECONDS, keep_result=0),
     ]
+    on_startup = warm_up
     queue_name = "supoclip_tasks"
     health_check_interval = 30
 

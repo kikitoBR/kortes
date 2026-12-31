@@ -208,14 +208,23 @@ async function start() {
   }
 
   services = new Services(paths, log, setStatus);
-  services.onCrash = (name, code) => {
+  // Only when starting that part again by itself did not work (services.js, revive).
+  services.onCrash = async (name) => {
     if (quitting) return;
-    dialog.showMessageBox(mainWindow, {
+    const { response } = await dialog.showMessageBox(mainWindow, {
       type: "error",
+      buttons: ["Reabrir o Kortes", "Agora não"],
+      defaultId: 0,
+      cancelId: 1,
       title: "O Kortes parou",
-      message: `Uma parte do Kortes (${name}) parou de funcionar. Feche e abra o programa de novo.`,
+      message: `Uma parte do Kortes (${name}) parou várias vezes. Reabrir costuma resolver, e os vídeos em andamento continuam de onde pararam.`,
       detail: `Os detalhes estão em ${paths.logsDir}`,
     });
+    if (response !== 0 || quitting) return;
+    quitting = true;
+    await services.stop();
+    app.relaunch();
+    app.quit();
   };
 
   try {

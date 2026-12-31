@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 import json
 import tempfile
+import uuid
 
 import redis.asyncio as redis
 
@@ -39,6 +40,7 @@ from ..media_storage import MediaStorage
 
 logger = logging.getLogger(__name__)
 
+CLIP_TITLE_MAX_CHARS = 64  # like the AI's titles (ai.HOOK_TITLE_MAX_CHARS)
 REGENERATION_MESSAGE = "Refazendo os clipes com as novas configurações…"
 
 
@@ -98,6 +100,8 @@ class ClipEditingMixin:
         Returns ``{"done": n, "failed": n}``.
         """
         from ..clip_review import segment_from_clip
+        from ..editor_look import title_shown
+        from .editor_service import carry_editor
 
         task = await self.task_repo.get_task_by_id(self.db, task_id)
         if not task:
@@ -145,6 +149,17 @@ class ClipEditingMixin:
             for index, clip in enumerate(clips):
                 if progress_callback:
                     await progress_callback(index, len(clips))
+                if str(clip.get("filename") or "").startswith("combined_"):
+                    # Joined in the editor: from the source it would lose everything done there.
+                    if await self._restyle_joined_clip(task, clip, {
+                        "font_family": font_family, "font_size": font_size,
+                        "font_color": font_color, "caption_template": caption_template,
+                    }, metadata):
+                        done += 1
+                    else:
+                        failed += 1
+                        logger.warning("The joined clip %s of task %s keeps its old look", clip["id"], task_id)
+                    continue
                 ranges = await run_in_thread(self._get_clip_source_ranges, clip)
                 segment = segment_from_clip(clip, ranges)
                 if should_recompute_cleanup:
@@ -167,13 +182,17 @@ class ClipEditingMixin:
                     hook_intro=metadata.get("hook_intro"),
                     clip_source=clip_source,
                     watermark=bool(metadata.get("watermark")),
-                    title_overlay=metadata.get("title_overlay") is not False,
+                    title_overlay=title_shown(clip, metadata),
                     title_style=metadata.get("title_style") if isinstance(metadata.get("title_style"), dict) else None,
                 )
                 if not info:
                     failed += 1
                     logger.warning("Regenerating clip %s of task %s failed; it keeps its old version", clip["id"], task_id)
                     continue
+                await run_in_thread(
+                    carry_editor, self.config.temp_dir, task_id, clip["id"], clip.get("filename") or "",
+                    info["filename"], ranges, info.get("keep_ranges") or ranges,
+                )
                 async with edit_transaction.task_edit_transaction(self.db, task_id, processing=True):
                     await self.clip_repo.update_clip(
                         self.db, clip["id"], info["filename"], info["path"], info["start_time"],
@@ -463,6 +482,12 @@ class ClipEditingMixin:
             "position_y": position_y if position_y is not None else {"top": 0.18, "middle": 0.52, "bottom": 0.78}[position],
             "highlight_words": highlight_words,
         })
+        from .editor_service import carry_editor
+
+        await run_in_thread(
+            carry_editor, self.config.temp_dir, task_id, clip_id, clip.get("filename") or "", output_path.name,
+            source_ranges, source_ranges, True,
+        )
 
         await self.clip_repo.update_clip(
             self.db,
@@ -491,6 +516,7 @@ class ClipEditingMixin:
             segment_bounds,
             segment_from_clip,
         )
+        from ..editor_look import title_shown
         from ..media.voice_energy import energy_zscores, measure_voice_energy
 
         instructions = (instructions or "").strip()
@@ -499,6 +525,8 @@ class ClipEditingMixin:
         clip = await self.clip_repo.get_clip_by_id(self.db, clip_id)
         if not clip or clip["task_id"] != task_id:
             raise ValueError("Clipe não encontrado")
+        if str(clip.get("filename") or "").startswith("combined_"):
+            raise ValueError("Este corte foi juntado no editor. Faça as mudanças dele por lá.")
         task = await self.task_repo.get_task_by_id(self.db, task_id)
         if not task:
             raise ValueError("Tarefa não encontrada")
@@ -527,47 +555,20 @@ class ClipEditingMixin:
                 raise ValueError("A IA não respondeu agora. Tente de novo em instantes.") from exc
             adjusted = apply_adjustment(segment, adjustment)
             window_note = fit_to_window(adjusted, window)
-            output_dir = Path(self.config.temp_dir) / "clips"
-            output_dir.mkdir(parents=True, exist_ok=True)
-            info = await self.video_service.create_single_clip(
-                clip_source.timing_path,
-                adjusted,
-                max(0, int(clip.get("clip_order") or 1) - 1),
-                output_dir,
-                task.get("font_family") or None,
-                task.get("font_size") or None,
-                task.get("font_color") or None,
-                task.get("caption_template") or "default",
-                settings.get("output_format", "vertical"),
-                settings.get("add_subtitles", True),
-                normalize_clip_cleanup_settings(
-                    settings.get("cut_long_pauses"),
-                    settings.get("pause_threshold_ms"),
-                    settings.get("remove_filler_words"),
-                    settings.get("filtered_words"),
-                ),
-                webcam_region=settings.get("webcam_region"),
-                hook_intro=settings.get("hook_intro"),
-                clip_source=clip_source,
-                watermark=bool(settings.get("watermark")),
-                title_overlay=settings.get("title_overlay") is not False,
-                title_style=settings.get("title_style"),
+            info = await self._remake_clip(
+                task, clip, adjusted, settings, clip_source,
+                # A title asked for here is drawn even where titles are off by default.
+                title_overlay=title_shown(clip, settings) or adjusted.get("hook_title") != clip.get("hook_title"),
             )
         finally:
             await run_in_thread(clip_source.close)
-        if not info:
-            raise ValueError("Não foi possível montar o clipe de novo. Tente outra vez.")
+        from .editor_service import carry_editor
 
-        await self.clip_repo.update_clip(
-            self.db,
-            clip_id,
-            info["filename"],
-            info["path"],
-            info["start_time"],
-            info["end_time"],
-            info["duration"],
-            info.get("text") or "",
+        await run_in_thread(
+            carry_editor, self.config.temp_dir, task_id, clip_id, clip.get("filename") or "", info["filename"],
+            ranges, info.get("keep_ranges") or ranges,
         )
+        await self._save_remade_clip(clip_id, info)
         if adjusted.get("hook_title") != clip.get("hook_title"):
             await self.clip_repo.update_clip_hook_title(self.db, clip_id, adjusted.get("hook_title"))
         from ..desktop import export_clip
@@ -584,6 +585,164 @@ class ClipEditingMixin:
                 ) if part
             ),
         }
+
+    @serialized_task_edit
+    async def change_clip_title(self, task_id: str, clip_id: str, title: str) -> Dict[str, Any]:
+        """Put exactly this on-screen title on a ready clip (empty = no title).
+
+        The same cuts are rendered again from the source, with no AI call, and
+        what the person did in the editor stays.
+        """
+        title = " ".join(str(title or "").split())
+        if len(title) > CLIP_TITLE_MAX_CHARS:
+            raise ValueError(f"O título pode ter no máximo {CLIP_TITLE_MAX_CHARS} letras")
+        clip = await self.clip_repo.get_clip_by_id(self.db, clip_id)
+        if not clip or clip["task_id"] != task_id:
+            raise ValueError("Clipe não encontrado")
+        if str(clip.get("filename") or "").startswith("combined_"):
+            # Its picture and captions come from the editor; from the source they would be lost.
+            raise ValueError("Este corte foi juntado no editor. Mude o título por lá.")
+        task = await self.task_repo.get_task_by_id(self.db, task_id)
+        if not task:
+            raise ValueError("Tarefa não encontrada")
+
+        from ..clip_review import segment_from_clip
+
+        ranges = await run_in_thread(self._get_clip_source_ranges, clip)
+        segment = {**segment_from_clip(clip, ranges), "keep_ranges": ranges, "hook_title": title or None}
+        settings = await self._load_task_source_settings(task_id)
+        clip_source = await self._clip_source_for_task(task)
+        try:
+            # Typed by hand, so it is drawn even where titles are off by default.
+            info = await self._remake_clip(task, clip, segment, settings, clip_source, title_overlay=True)
+        finally:
+            await run_in_thread(clip_source.close)
+        from .editor_service import carry_editor
+
+        await run_in_thread(
+            carry_editor, self.config.temp_dir, task_id, clip_id, clip.get("filename") or "", info["filename"]
+        )
+        await self._save_remade_clip(clip_id, info)
+        await self.clip_repo.update_clip_hook_title(self.db, clip_id, title or None)
+        from ..desktop import export_clip
+
+        await export_clip(task_id, info["path"], int(clip.get("clip_order") or 1), title or None)
+        return (await self.clip_repo.get_clip_by_id(self.db, clip_id)) or {}
+
+    async def _restyle_joined_clip(
+        self, task: Dict[str, Any], clip: Dict[str, Any], style: Dict[str, Any], metadata: Dict[str, Any]
+    ) -> bool:
+        """The new caption and title look on a clip joined in the editor, exported again from its own draft."""
+        import shutil
+
+        from ..clip_source_map import load_clip_source_ranges
+        from ..editor_document import EditDocument, atomic_json, editor_dir, read_json, render_document
+        from ..editor_look import clip_captions, clip_title
+        from .editor_service import carry_editor
+
+        storage, old = MediaStorage(), clip.get("filename") or ""
+        directory = editor_dir(self.config.temp_dir, task["id"], clip["id"], old)
+        job_id = uuid.uuid4().hex
+        output = directory / f"export-{job_id}.mp4"
+        try:
+            await run_in_thread(storage.restore_editor, directory, media=True)
+            if not (directory / "clean.mp4").exists() or not (directory / "draft.json").exists():
+                return False
+            draft = read_json(directory / "draft.json")
+            words_on = draft["document"]["captions"].get("enabled", True)
+            document = EditDocument.model_validate({
+                **draft["document"],
+                "captions": {**clip_captions({**task, **style}, metadata, {}), "enabled": words_on},
+                **({"title": {**clip_title(clip, metadata), **{
+                    key: draft["document"]["title"][key] for key in ("enabled", "text")
+                }}} if draft["document"].get("title") else {}),
+            })
+            await run_in_thread(render_document, directory, job_id, document, "tiktok")
+            if metadata.get("watermark"):
+                from ..media.watermark import apply_watermark
+
+                if not await run_in_thread(apply_watermark, output):
+                    return False
+            path = Path(self.config.temp_dir) / "clips" / f"combined_{uuid.uuid4().hex}.mp4"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            await run_in_thread(shutil.move, str(output), str(path))
+            ranges = await run_in_thread(
+                load_clip_source_ranges, storage.local_path(clip["file_path"], metadata_only=True)
+            )
+            save_clip_source_ranges(path, ranges)
+            if await run_in_thread(carry_editor, self.config.temp_dir, task["id"], clip["id"], old, path.name):
+                atomic_json(
+                    editor_dir(self.config.temp_dir, task["id"], clip["id"], path.name) / "draft.json",
+                    {"revision": draft["revision"] + 1, "document": document.model_dump()},
+                )
+            async with edit_transaction.task_edit_transaction(self.db, task["id"], processing=True):
+                await self.clip_repo.update_clip(
+                    self.db, clip["id"], path.name, str(path), clip["start_time"], clip["end_time"],
+                    clip["duration"], clip.get("text") or "",
+                )
+            from ..desktop import export_clip
+
+            await export_clip(task["id"], str(path), int(clip.get("clip_order") or 1), clip.get("hook_title"))
+            return True
+        except Exception:
+            logger.warning("A clip joined in the editor could not be restyled", exc_info=True)
+            return False
+        finally:
+            for leftover in (output, directory / f"job-{job_id}.json"):
+                leftover.unlink(missing_ok=True)
+
+    async def _remake_clip(
+        self,
+        task: Dict[str, Any],
+        clip: Dict[str, Any],
+        segment: Dict[str, Any],
+        settings: Dict[str, Any],
+        clip_source: "ClipSource",
+        *,
+        title_overlay: bool,
+    ) -> Dict[str, Any]:
+        """Render one ready clip again from the source, in the task's own look."""
+        output_dir = Path(self.config.temp_dir) / "clips"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        info = await self.video_service.create_single_clip(
+            clip_source.timing_path,
+            segment,
+            max(0, int(clip.get("clip_order") or 1) - 1),
+            output_dir,
+            task.get("font_family") or None,
+            task.get("font_size") or None,
+            task.get("font_color") or None,
+            task.get("caption_template") or "default",
+            settings.get("output_format", "vertical"),
+            settings.get("add_subtitles", True),
+            normalize_clip_cleanup_settings(
+                settings.get("cut_long_pauses"),
+                settings.get("pause_threshold_ms"),
+                settings.get("remove_filler_words"),
+                settings.get("filtered_words"),
+            ),
+            webcam_region=settings.get("webcam_region"),
+            hook_intro=settings.get("hook_intro"),
+            clip_source=clip_source,
+            watermark=bool(settings.get("watermark")),
+            title_overlay=title_overlay,
+            title_style=settings.get("title_style"),
+        )
+        if not info:
+            raise ValueError("Não foi possível montar o clipe de novo. Tente outra vez.")
+        return info
+
+    async def _save_remade_clip(self, clip_id: str, info: Dict[str, Any]) -> None:
+        await self.clip_repo.update_clip(
+            self.db,
+            clip_id,
+            info["filename"],
+            info["path"],
+            info["start_time"],
+            info["end_time"],
+            info["duration"],
+            info.get("text") or "",
+        )
 
     async def _clip_source_for_task(self, task: Dict[str, Any]) -> "ClipSource":
         """Where a finished task's clips take their picture from when re-rendered."""

@@ -374,7 +374,7 @@ export function EditorWorkspace({
                           new Blob([JSON.stringify(doc, null, 2)], {
                             type: "application/json",
                           }),
-                          `supoclip-draft-${clip.id}.json`,
+                          `rascunho-corte-${clip.clip_order}.json`,
                         )
                       }
                     >
@@ -662,7 +662,7 @@ export function EditorWorkspace({
           <DialogHeader>
             <DialogTitle>Restaurar edição original?</DialogTitle>
             <DialogDescription>
-              Isso redefine cortes, legendas, enquadramento, áudio e efeitos. Você pode
+              Isso redefine cortes, título, legendas, enquadramento, áudio e efeitos. Você pode
               desfazer esta ação.
             </DialogDescription>
           </DialogHeader>

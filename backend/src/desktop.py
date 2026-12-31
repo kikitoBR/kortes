@@ -413,6 +413,52 @@ async def _send_settlement(payload: dict[str, Any]) -> bool:
     return status in (400, 404, 422)
 
 
+async def report_problem(code: str, detail: str) -> None:
+    """Tell the panel (Painel → Problemas) about something the site cannot see: a failed export
+    ("editor"), a part of the app that had to be started again ("restart"). Best effort."""
+    from .config import get_config
+
+    config = get_config()
+    token = account_token() if config.desktop else None
+    if not token:
+        return
+    try:
+        version = os.getenv("KORTES_APP_VERSION", "")
+        await site_request(
+            "POST", "/transcribe/report", site_url=config.kortes_site_url, license_key=token,
+            payload={"code": code, "detail": f"{detail[:440]}{f' · versão {version}' if version else ''}"},
+        )
+    except Exception:
+        logger.warning("Could not report a problem to the site", exc_info=True)
+
+
+async def release_dead_jobs(redis, queue: str) -> int:
+    """A worker that stops leaves its jobs marked as running until their time limit (hours), and
+    nobody takes them. The app runs one worker per queue, so when it starts none is running."""
+    if not os.getenv("KORTES_EDITION") == "desktop":
+        return 0
+    jobs = [job.decode() if isinstance(job, bytes) else job for job in await redis.zrange(queue, 0, -1)]
+    return int(await redis.delete(*(f"arq:in-progress:{job}" for job in jobs))) if jobs else 0
+
+
+async def report_restart(ctx: Optional[dict] = None) -> None:
+    """The app started this process again after it stopped (desktop/src/services.js)."""
+    reason = os.environ.pop("KORTES_RESTARTED", "")
+    if not reason:
+        return
+    from .database import AsyncSessionLocal
+    from .failures import scrub
+    from .runtime_settings import load_runtime_settings_cache
+
+    logger.warning("Started again after stopping: %s", reason)
+    try:
+        async with AsyncSessionLocal() as db:
+            await load_runtime_settings_cache(db)
+        await report_problem("restart", scrub(reason))
+    except Exception:
+        logger.warning("Could not report the restart", exc_info=True)
+
+
 def _settlement_id(payload: dict[str, Any]) -> str:
     return str(payload.get("source") or payload.get("job") or "")[:250]
 
@@ -497,38 +543,54 @@ async def release_free_clip(site_url: str, key: str, job: Optional[str] = None) 
 _UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 
-def _safe_name(value: str, limit: int) -> str:
+def safe_file_name(value: str, limit: int) -> str:
     """A Windows-safe file or folder name (no reserved characters, no trailing dot)."""
     name = _UNSAFE_NAME.sub(" ", value or "").strip().strip(".")
     return " ".join(name.split())[:limit].strip() or "Kortes"
 
 
-def copy_clip_to_folder(folder: str, source_title: str, clip_path: str, order: int, title: str) -> Optional[Path]:
+def clip_file_name(clip: dict, suffix: str = "", ext: str = ".mp4") -> str:
+    """The name of a downloaded cut: its place and title ("03 - Que susto!.mp4")."""
+    order = int(clip.get("clip_order") or 1)
+    return f"{order:02d} - {safe_file_name(clip.get('hook_title') or f'Corte {order}', 70)}{suffix}{ext}"
+
+
+EDITED_MARK = " (editado)"
+
+
+def copy_clip_to_folder(
+    folder: str, source_title: str, clip_path: str, order: int, title: str, edited: bool = False
+) -> Optional[Path]:
     """Copy one cut to ``folder``/<video title>/<NN - cut title>.mp4, replacing an
-    older version of the same cut (a re-render, a new title)."""
+    older version of the same cut (a re-render, a new title). What is exported in the
+    editor (``edited``) goes beside it, "(editado)", and neither replaces the other."""
     import shutil
 
     clip = Path(clip_path)
     if not folder or not clip.exists():
         return None
-    target_dir = Path(folder) / _safe_name(source_title, 80)
+    target_dir = Path(folder) / safe_file_name(source_title, 80)
     target_dir.mkdir(parents=True, exist_ok=True)
-    prefix = f"{int(order):02d} - "
-    for old in target_dir.glob(f"{prefix}*.mp4"):
-        old.unlink(missing_ok=True)
-    target = target_dir / f"{prefix}{_safe_name(title or f'Corte {order}', 70)}{clip.suffix or '.mp4'}"
+    for old in target_dir.glob(f"{int(order):02d} - *.mp4"):
+        if old.stem.endswith(EDITED_MARK) == edited:
+            old.unlink(missing_ok=True)
+    target = target_dir / clip_file_name(
+        {"clip_order": order, "hook_title": title}, EDITED_MARK if edited else "", clip.suffix or ".mp4"
+    )
     shutil.copy2(clip, target)
     return target
 
 
-async def export_clip(task_id: str, clip_path: str, order: int, title: Optional[str] = None) -> None:
+async def export_clip(
+    task_id: str, clip_path: str, order: int, title: Optional[str] = None, edited: bool = False
+) -> Optional[Path]:
     """Kortes Desktop: a copy of every finished cut goes to the folder picked in
     Configurações (users.video_defaults.exportDir). Best effort: a full disk or a
     folder that is gone never fails the cut."""
     from .config import get_config
 
     if not get_config().desktop:
-        return
+        return None
     try:
         from sqlalchemy import text as sql_text
 
@@ -547,11 +609,13 @@ async def export_clip(task_id: str, clip_path: str, order: int, title: Optional[
                 )
             ).first()
         if not row or not row.folder:
-            return
+            return None
         target = await run_in_thread(
-            copy_clip_to_folder, row.folder, row.source_title or "Kortes", clip_path, order, title or ""
+            copy_clip_to_folder, row.folder, row.source_title or "Kortes", clip_path, order, title or "", edited
         )
         if target:
             logger.info("Cut %d of task %s copied to %s", order, task_id, target)
+        return target
     except Exception:
         logger.warning("Could not copy cut %d of task %s to the cuts' folder", order, task_id, exc_info=True)
+        return None

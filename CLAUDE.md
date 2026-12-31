@@ -85,7 +85,7 @@ utils/               → Thread pool helpers for blocking operations (async_help
 
 ### Video Processing Pipeline
 
-1. **Input** → YouTube URL (yt-dlp) or uploaded file. YouTube videos of `YOUTUBE_PARTIAL_DOWNLOAD_MIN_SECONDS`+ (default 20 min) download only their audio first (`youtube_sections.download_youtube_audio`); each clip then fetches just its own minutes (`download_youtube_section`: reads the mp4 `sidx` index and fetches header + first fragment + the part's fragments in 10 MB blocks over 6 connections, ported from SHARINGAN; falls back to an exact ffmpeg cut, then to the whole video). `services/clip_source.py` (`ClipSource`) times clips from the transcript cache and takes the picture from the section (`create_optimized_clip(render_source=...)`); the editor, caption edits and text adjustments use it too.
+1. **Input** → YouTube URL (yt-dlp) or uploaded file. YouTube videos of `YOUTUBE_PARTIAL_DOWNLOAD_MIN_SECONDS`+ (default 20 min) download only their audio first (`youtube_sections.download_youtube_audio`); each clip then fetches just its own minutes (`download_youtube_section`: reads the mp4 `sidx` index and fetches header + first fragment + the part's fragments in 10 MB blocks over 6 connections, ported from SHARINGAN; asks for new links up to twice when YouTube refuses them, falls back to an exact ffmpeg cut, then to the whole video). `services/clip_source.py` (`ClipSource`) times clips from the transcript cache and takes the picture from the section (`create_optimized_clip(render_source=...)`); the editor, caption edits and text adjustments use it too.
    A live that has just ended (yt-dlp `post_live`, for hours) has no file yet, only ~1 s pieces: any length goes audio
    first, 10 pieces at a time at 9 a second (`_Pace`; asked faster, YouTube answers 401 for a couple of seconds), ~7 min
    for a 1 h live instead of over an hour, with the percentage on the page
@@ -210,6 +210,15 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
 - **Free cuts never get lost:** a settle the site did not take waits in `pending_settlements` and the worker sends it
   again every 5 min. Once the account is Pro, old free tasks render without the mark (`watermark_removable`). A new
   video needs 3 GB free on the disk; a live stops recording under 1 GB.
+- **A part that stops is started again** (`services.js` `revive`: 5 times in 10 min, then it asks to reopen): it ends the
+  ffmpegs left behind, the new worker frees its queue's jobs (`desktop.release_dead_jobs`), and when Redis stops the
+  backend and workers start over with it, so the backend puts the unfinished videos back. The site hears of it
+  (`report_restart`, code `restart`), and of every editor failure (`report_problem`, code `editor`), in Painel → Problemas.
+  Test: `node --test desktop/tests/restart.test.js`.
+- Logs (`log-file.js`): each part's own file, 5 MB at most plus the one before (`<name>.1.log`). In desktop the backend
+  writes no log files of its own.
+- Files are named after the cut ("03 - Que susto!.mp4", `desktop.clip_file_name`); what is exported in the editor also goes
+  to the cuts' folder, "(editado)", beside the ready cut.
 - The app's version (`KORTES_APP_VERSION`, `GET /desktop/version`) shows in Configurações and the sidebar.
 - Videos up to 10 h (`MAX_VIDEO_DURATION` defaults to 36000 in desktop mode).
 - **Installer** (`desktop/build/installer.nsh`, electron-builder's `customCheckAppRunning`/`customRemoveFiles` hooks):
@@ -510,6 +519,10 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   (the DB drops transactions idle for 5 min, `idle_in_transaction_session_timeout`). The page follows it
   ("Refazendo o clipe 3 de 10…"); at the end the task gets its previous status back. A clip that fails keeps its
   old version. Deleting a task waits at most 5 s for its row lock, then answers 409.
+- "Editar título": `PATCH /tasks/{id}/clips/{clip_id}/title` `{"title": "..."}` (up to 64 letters, empty = no title) →
+  `ClipEditingMixin.change_clip_title` renders the same cuts again with exactly that text, no AI; `carry_editor` keeps
+  what the editor had prepared and drafted for the clip. Not on clips joined in the editor (`combined_*`). A title typed here
+  stays in every later render even when the video was made with titles off (`generated_clips.title_shown`)
 - "Ajustar com IA": `POST /tasks/{id}/clips/{clip_id}/adjust` `{"instructions": "começa 3 s antes"}` → `ai.adjust_clip` returns new bounds/title/teaser (validated in `clip_review.apply_adjustment`, 15 s-3 min) and the clip is rendered again from the source (`ClipEditingMixin.adjust_clip_with_text`)
 - Assembly show ("Bastidores", `components/app/assembly-show.tsx`): the clip really being made. The render reports each
   stage through `ShowReporter` (`src/show.py`; Redis `show:{task}` + SSE `show`, read on page load from
@@ -533,6 +546,23 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
   H.264/AV1 up to 1080p, exact to the frame through the mp4 edit list; not in webcam layouts, whose search reads frames
   with OpenCV); several cuts are joined in one encode (`encode_clean`). Both take the levelled sound from the finished
   clip when its length matches. Measured on a 2min14 YouTube clip: 31 s → 3 s; 4 cuts, 1 min: 17 s → 8 s.
+- On Windows a file being read cannot be replaced: the editor's status files go through `atomic_json`/`read_json` (`editor_document.py`),
+  which try again, and a progress write that fails never stops the export. The app runs Python with `PYTHONUTF8=1` (`services.js`):
+  in the PC's own encoding an "Á" in the user's folder or video title broke the editor, and an emoji in a caption broke the export.
+- **The editor opens a clip like the ready one** (`editor_look.py`): every render saves its framing beside the clip
+  (`save_clip_framing`, in `source_map.json`), and `asset.json` hands it to the page as `camera` (path of the crop's centre
+  over the source clock, plus the slow push-in) and `split` (two boxes); the draft only holds the switches
+  (`framing.follow`, `layout: "split"`), the caption template and the title. Zoom goes on top of the path; dragging
+  sideways turns `follow` off at the place shown. The same math lives in `editor_document.py` (`camera_filter`,
+  `split_geometry`) and `lib/editor/document.ts` (`cameraRect`, `splitTiles`); captions and title are drawn by the ready
+  clips' own ASS code on export and mirrored in `lib/editor/render.ts` (fonts by `font_registry.font_metrics`).
+- A clip's saved text may not match its timed words one for one (a word added or removed): `clip_editor._align_words` keeps the
+  real time of every word both have. Cuts handed to `create_single_clip` are not extended to the sentence again.
+- **Edits survive a new version of the clip:** `asset.json` carries `look` (`LOOK_VERSION`; raise it when what the editor
+  shows changes). A prepared clip without it is refreshed when opened: what nobody touched takes the new look
+  (`refresh_document`). "Aplicar a todos", "Editar título" and "Ajustar com IA" call `carry_editor`; with other cuts the
+  draft waits in `carried.json` and is moved by when things are said (`move_document`). Joined clips (`combined_*`) are
+  restyled from their own draft (`_restyle_joined_clip`), never from the source.
 - **Downloaded video stays on the PC** (`source_parts.py`, desktop only: `SOURCE_PARTS_DAYS` 7, `SOURCE_PARTS_MAX_GB` 5,
   all of it goes when the disk has under 5 GB): each clip's section and whole videos under 20 min, so the editor,
   "Retomar" and adjustments do not download from YouTube again (8-30 s, and it sometimes refuses).

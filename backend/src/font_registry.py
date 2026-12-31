@@ -370,6 +370,32 @@ def font_cap_height_ratio(font_path: str) -> float | None:
 
 
 @lru_cache(maxsize=64)
+def font_metrics(font_path: str) -> dict | None:
+    """How libass draws a font, for a browser to draw it the same: "scale", the em for one unit of
+    size (libass sizes a font by its line height, see font_cap_height_ratio); "ascent", the baseline's
+    place in that line; "weight", the weight of the file's own letters."""
+    try:
+        data = Path(font_path).read_bytes()
+        tables = {
+            tag: offset
+            for tag, _checksum, offset, _length in (
+                struct.unpack_from(">4sIII", data, 12 + index * 16)
+                for index in range(struct.unpack_from(">H", data, 4)[0])
+            )
+        }
+        units_per_em = struct.unpack_from(">H", data, tables[b"head"] + 18)[0]
+        win_ascent, win_descent = struct.unpack_from(">HH", data, tables[b"OS/2"] + 74)
+        height = win_ascent + win_descent
+        return {
+            "scale": round(units_per_em / height, 4),
+            "ascent": round(win_ascent / height, 4),
+            "weight": struct.unpack_from(">H", data, tables[b"OS/2"] + 4)[0],
+        }
+    except Exception:
+        return None
+
+
+@lru_cache(maxsize=64)
 def font_draws_lowercase_as_capitals(font_path: str) -> bool:
     """Whether a caps-only display font reuses the capital outlines for a-z.
 

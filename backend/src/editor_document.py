@@ -52,15 +52,29 @@ class Word(Model):
 
 class CaptionStyle(Model):
     enabled: bool = True
-    font: Literal["TikTokSans-Regular", "Poppins-ExtraBold", "THEBOLDFONT"] = (
-        "Poppins-ExtraBold"
-    )
-    size: int = Field(default=54, ge=20, le=100)
+    # Any installed font (font_registry): the clip's own may be one the user uploaded.
+    font: str = Field(default="Poppins-ExtraBold", pattern=r"^\w[\w .-]{0,99}$")
+    size: int = Field(default=54, ge=20, le=132)
     color: str = Field(default="#FFFFFF", pattern=r"^#[0-9a-fA-F]{6}$")
     accent: str = Field(default="#FACC15", pattern=r"^#[0-9a-fA-F]{6}$")
     y: float = Field(default=0.78, ge=0.1, le=0.9)
     background: bool = True
     wordsPerLine: int = Field(default=4, ge=1, le=8)
+    # The ready clip's own caption look (caption_templates): the word being said lights up,
+    # with that template's outline. None = the editor's plain styles.
+    template: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,40}$")
+
+
+class Title(Model):
+    """The on-screen title, in the same styles as the clip's (media/title_styles.py)."""
+
+    enabled: bool = False
+    text: str = Field(default="", max_length=120)
+    preset: Literal["classico", "faixa", "duas_cores", "faixa_cor", "destaque"] = "duas_cores"
+    position: Literal["auto", "top", "upper", "middle", "lower", "bottom"] = "auto"
+    color: str = Field(default="#E11D2E", pattern=r"^#[0-9a-fA-F]{6}$")
+    size: Literal["s", "m", "l"] = "m"
+    duration: Literal["start", "always"] = "start"
 
 
 class WebcamBox(Model):
@@ -78,6 +92,13 @@ class WebcamBox(Model):
         return self
 
 
+class SplitBoxes(Model):
+    """The two people of a split screen, as 0-1 fractions of the source frame."""
+
+    top: WebcamBox
+    bottom: WebcamBox
+
+
 class Framing(Model):
     aspect: Literal["vertical", "square", "original"] = "vertical"
     fit: Literal["contain", "cover"] = "cover"
@@ -86,9 +107,14 @@ class Framing(Model):
     x: float = Field(default=0.5, ge=0, le=1)
     y: float = Field(default=0.5, ge=0, le=1)
     # "gameplay": webcam and game stacked (camPosition says which is on top);
-    # "float": the game fills the screen and the webcam floats top-left.
-    layout: Literal["single", "gameplay", "float"] = "single"
+    # "float": the game fills the screen and the webcam floats top-left;
+    # "split": two people stacked, each cut from their own box.
+    layout: Literal["single", "gameplay", "float", "split"] = "single"
     webcam: WebcamBox | None = None
+    split: SplitBoxes | None = None
+    # The picture follows whoever is talking (the clip's own camera path, kept with the
+    # prepared files as "camera"); ``x`` is only used with this off. Zoom goes on top.
+    follow: bool = False
     camPosition: Literal["top", "bottom"] = "top"
     # A picture fitted whole ("contain") sits on black or on a blurred fill.
     background: Literal["black", "blur"] = "black"
@@ -97,6 +123,8 @@ class Framing(Model):
     def gameplay_needs_webcam(self):
         if self.layout in {"gameplay", "float"} and self.webcam is None:
             raise ValueError("Marque a webcam para usar este layout")
+        if self.layout == "split" and self.split is None:
+            raise ValueError("Este corte não tem duas pessoas para dividir a tela")
         return self
 
 
@@ -113,6 +141,7 @@ class EditDocument(Model):
     segments: list[Segment] = Field(min_length=1, max_length=100)
     words: list[Word] = Field(default_factory=list, max_length=5000)
     captions: CaptionStyle = Field(default_factory=CaptionStyle)
+    title: Title = Field(default_factory=Title)
     framing: Framing = Field(default_factory=Framing)
     effects: Effects = Field(default_factory=Effects)
     volume: float = Field(default=1, ge=0, le=2)
@@ -126,7 +155,7 @@ class EditDocument(Model):
         if len({s.id for s in self.segments}) != len(self.segments) or len(
             {w.id for w in self.words}
         ) != len(self.words):
-            raise ValueError("Editor item IDs must be unique")
+            raise ValueError("O rascunho tem itens repetidos. Recarregue a versão salva.")
         return self
 
 
@@ -136,12 +165,30 @@ def editor_dir(temp_dir: str, task_id: str, clip_id: str, filename: str) -> Path
     return Path(temp_dir) / "editor" / key
 
 
+def _while_in_use(action, seconds: float):
+    """Windows refuses to replace a file someone has open, and to open one being
+    replaced ("Acesso negado"): the page reads an export's status while the worker
+    writes it, and an antivirus looks at every new video. Try again for a moment."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def read_json(path: Path) -> dict:
+    return json.loads(_while_in_use(path.read_text, 5))
+
+
 def atomic_json(path: Path, value: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
     try:
         temporary.write_text(json.dumps(value, allow_nan=False))
-        os.replace(temporary, path)
+        _while_in_use(lambda: os.replace(temporary, path), 5)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -167,10 +214,10 @@ def save_document(
     document.validate_duration(duration)
     with editor_lock(directory):
         path = directory / "draft.json"
-        current = json.loads(path.read_text()) if path.exists() else {"revision": 0}
+        current = read_json(path) if path.exists() else {"revision": 0}
         if revision != current["revision"]:
             raise RevisionConflict(
-                "This clip was edited in another tab. Reload the saved draft before continuing."
+                "Este corte foi editado em outra aba. Recarregue o rascunho salvo antes de continuar."
             )
         payload = {"revision": revision + 1, "document": document.model_dump()}
         atomic_json(path, payload)
@@ -256,8 +303,72 @@ def gameplay_geometry(framing: Framing, sw: int, sh: int, width: int, height: in
         f"{order}vstack,setsar=1"
     )
 
+
+
+def zoom_box(box: WebcamBox, zoom: float) -> WebcamBox:
+    """The box narrowed around its centre."""
+    w, h = max(0.02, box.w / zoom), max(0.02, box.h / zoom)
+    return WebcamBox(
+        x=min(max(box.x + (box.w - w) / 2, 0), 1 - w), y=min(max(box.y + (box.h - h) / 2, 0), 1 - h), w=w, h=h
+    )
+
+
+def split_geometry(framing: Framing, sw: int, sh: int, width: int, height: int) -> str:
+    """Filter chain body that stacks the two people of a split screen."""
+    from .media.common import UPSCALE_SHARPEN_FILTER
+
+    tile_h = height // 2 // 2 * 2
+    tiles = []
+    for name, box, tall in (("top", framing.split.top, tile_h), ("bottom", framing.split.bottom, height - tile_h)):
+        cut = webcam_cut(zoom_box(box, framing.zoom), sw, sh, width / tall)
+        tiles.append(
+            f"[sp{name}]{_even_crop(cut, sw, sh)},scale={width}:{tall}:flags=lanczos,{UPSCALE_SHARPEN_FILTER},setsar=1[sp{name}v]"
+        )
+    return f"split=2[sptop][spbottom];{';'.join(tiles)};[sptopv][spbottomv]vstack,setsar=1"
+
+
+def follows_camera(framing: Framing, camera: dict | None) -> bool:
+    return bool(framing.follow and framing.layout == "single" and framing.fit == "cover" and camera and camera.get("pieces"))
+
+
+def camera_filter(
+    framing: Framing, camera: dict, sw: int, sh: int, width: int, height: int, start: float, end: float, fps: int
+) -> str:
+    """The clip's camera path over one stretch (``start``-``end``) of the source, zoomed by the user.
+
+    ``camera``: "pieces" are [start, end, centre at start, centre at end] (fractions of the width, linear),
+    "push" the slow zoom-in of a still camera over ``duration``. Mirrored in the page's document.ts (cameraRect).
+    """
+    from .media.common import UPSCALE_SHARPEN_FILTER
+    from .media.speaker_framing import build_crop_x_expression
+
+    scale = max(width / sw, height / sh) * framing.zoom
+    cw, ch = max(2, min(sw, int(width / scale)) // 2 * 2), max(2, min(sh, int(height / scale)) // 2 * 2)
+    y = int((sh - ch) * framing.y) // 2 * 2
+
+    def left(centre: float) -> float:
+        return min(max(centre * sw - cw / 2, 0.0), sw - cw)
+
+    pieces = [
+        (a, b, left(x0), left(x1)) for a, b, x0, x1 in camera["pieces"] if b > start and a < end
+    ] or [(start, end, left(camera["pieces"][-1][3]), left(camera["pieces"][-1][3]))]
+    if pieces[-1][1] < end + 0.5:
+        pieces.append((pieces[-1][1], end + 1, pieces[-1][3], pieces[-1][3]))  # stays where it stopped
+    crop = f"crop={cw}:{ch}:x='{build_crop_x_expression(pieces)}':y={y},setpts=PTS-STARTPTS"
+    push, length = float(camera.get("push") or 0), float(camera.get("duration") or 0)
+    if not push or length <= 0:
+        return f"{crop},scale={width}:{height}:flags=lanczos,{UPSCALE_SHARPEN_FILTER},setsar=1"
+    zoom = f"if(isnan(it)\\,1\\,1+{push}*min((it+{start:.3f})/{length:.3f}\\,1))"
+    return (
+        # Zoomed over a 1.5x picture, so the steps stay under a pixel (see kenburns_zoom_fragment).
+        f"{crop},scale={width * 3 // 2 // 2 * 2}:{height * 3 // 2 // 2 * 2}:flags=lanczos,fps={fps},"
+        f"zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)*0.35':d=1:s={width}x{height}:fps={fps},"
+        f"{UPSCALE_SHARPEN_FILTER},setsar=1"
+    )
+
+
 def output_size(document: EditDocument, width: int, height: int):
-    if is_gameplay(document.framing):
+    if is_gameplay(document.framing) or document.framing.layout == "split":
         return 1080, 1920
     if document.framing.aspect == "square":
         return 1080, 1080
@@ -298,7 +409,57 @@ def caption_groups(words: list[dict], count: int):
     return groups
 
 
+def title_format(framing: Framing) -> str | None:
+    """The clip format whose "auto" title place matches this framing (title_styles.title_center)."""
+    if framing.layout == "gameplay":
+        return "vertical_gameplay" if framing.camPosition == "top" else "vertical_gameplay_bottom"
+    return None
+
+
+def title_look(title: Title) -> dict:
+    return title.model_dump(include={"preset", "position", "color", "size", "duration"})
+
+
+def write_clip_look_ass(path: Path, document: EditDocument, width: int, height: int) -> bool:
+    """Captions (and title) drawn by the very code that draws them on the ready clips."""
+    from .caption_templates import get_template
+    from .media.captions import build_assemblyai_ass_subtitles
+
+    style, title = document.captions, document.title
+    template = get_template(style.template or "default")
+    changes = {"highlight_color": style.accent, "max_words_per_line": style.wordsPerLine}
+    if style.accent.upper() != str(template["highlight_color"]).upper():
+        # A colour of the user's own takes the place of the template's pair.
+        changes["emphasis_color"] = style.accent
+        if template.get("word_box"):
+            changes["word_box_color"] = style.accent
+    return build_assemblyai_ass_subtitles(
+        path.with_name("no-transcript.mp4"),
+        0.0,
+        sum(s.end - s.start for s in document.segments),
+        width,
+        height,
+        path,
+        font_family=style.font,
+        font_color=style.color,
+        caption_template=style.template or "default",
+        hook_title=title.text.strip() if title.enabled and title.text.strip() else None,
+        include_captions=style.enabled,
+        caption_words=mapped_words(document) if style.enabled else None,
+        position_y_override=style.y,
+        title_style=title_look(title),
+        output_format=title_format(document.framing),
+        font_px=max(12, round(style.size * width / 1080)),
+        template_changes=changes,
+        marked_words=True,
+    )
+
+
 def write_ass(path: Path, document: EditDocument, width: int, height: int):
+    if document.captions.template and write_clip_look_ass(path, document, width, height):
+        return
+    from .caption_templates import get_template
+    from .media.captions import build_hook_title_ass
     from .clip_editor import _ass_color, _ass_timestamp, _escape_ass_text
     from .font_registry import get_font_family_name, find_font_path
     from .media.captions import CaptionFontCoverage
@@ -308,6 +469,13 @@ def write_ass(path: Path, document: EditDocument, width: int, height: int):
     font_path = find_font_path(style.font)
     font = (get_font_family_name(font_path) if font_path else None) or "Arial"
     coverage = CaptionFontCoverage(style.font if font_path else None, font)
+    title_styles, title_events = "", []
+    if document.title.enabled and document.title.text.strip():
+        title_styles, title_events = build_hook_title_ass(
+            document.title.text.strip(), get_template("default"), width, height,
+            sum(s.end - s.start for s in document.segments), font, round(size), coverage,
+            style=title_look(document.title), output_format=title_format(document.framing),
+        )
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -317,6 +485,7 @@ WrapStyle: 0
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{font},{size},{_ass_color(style.color)},&H000000FF,&H00101010,&H80101010,0,0,0,0,100,100,0,0,{3 if style.background else 1},{max(1, size * 0.1) if style.background else max(1, size * 0.04)},0,5,{int(width * 0.08)},{int(width * 0.08)},0,1
+{title_styles}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -340,7 +509,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             lines.append(
                 f"Dialogue: 0,{_ass_timestamp(group[0]['start'])},{_ass_timestamp(max(w['end'] for w in group))},Default,,0,0,0,,{position}{text}\n"
             )
-    path.write_text(header + "".join(lines))
+    # Windows' own encoding has no emoji or arrow: one in a caption failed the export.
+    path.write_text(header + "".join(f"{event}\n" for event in title_events) + "".join(lines), encoding="utf-8")
 
 
 def run_render(
@@ -355,7 +525,7 @@ def run_render(
     progress_path = directory / f"progress-{job_id}.txt"
     log_path = directory / f"log-{job_id}.txt"
     try:
-        with log_path.open("w+") as log:
+        with log_path.open("w+", encoding="utf-8", errors="replace") as log:
             process = subprocess.Popen(
                 command[:1] + ["-progress", str(progress_path), "-nostats"] + command[1:],
                 stdout=subprocess.DEVNULL,
@@ -366,22 +536,25 @@ def run_render(
                     if cancel_path.exists():
                         raise InterruptedError("Export cancelled")
                     percent = 0
-                    if progress_path.exists():
-                        for line in progress_path.read_text().splitlines():
-                            if line.startswith("out_time_us="):
-                                try:
-                                    percent = min(
-                                        99,
-                                        int(
-                                            float(line.split("=", 1)[1])
-                                            / 1_000_000
-                                            / duration
-                                            * 100
-                                        ),
-                                    )
-                                except ValueError:
-                                    pass
-                    atomic_json(status_path, {"status": "rendering", "progress": percent})
+                    try:
+                        if progress_path.exists():
+                            for line in progress_path.read_text().splitlines():
+                                if line.startswith("out_time_us="):
+                                    try:
+                                        percent = min(
+                                            99,
+                                            int(
+                                                float(line.split("=", 1)[1])
+                                                / 1_000_000
+                                                / duration
+                                                * 100
+                                            ),
+                                        )
+                                    except ValueError:
+                                        pass
+                        atomic_json(status_path, {"status": "rendering", "progress": percent})
+                    except OSError:
+                        pass  # only the percentage: never worth the video
                     time.sleep(0.25)
                 if process.returncode:
                     log.seek(0)
@@ -396,8 +569,11 @@ def run_render(
                         process.wait()
     finally:
         # After the log is closed: Windows cannot delete a file that is still open.
-        progress_path.unlink(missing_ok=True)
-        log_path.unlink(missing_ok=True)
+        for leftover in (progress_path, log_path):
+            try:
+                _while_in_use(lambda: leftover.unlink(missing_ok=True), 2)
+            except OSError:
+                pass
 
 
 def render_document(
@@ -410,6 +586,9 @@ def render_document(
     sw, sh = _ffprobe_size(source)
     width, height = output_size(document, sw, sh)
     framing, fx = document.framing, document.effects
+    asset_path = directory / "asset.json"
+    camera = read_json(asset_path).get("camera") if framing.follow and asset_path.exists() else None
+    camera = camera if follows_camera(framing, camera) else None
     scale = (max if framing.fit == "cover" else min)(
         width / sw, height / sh
     ) * framing.zoom
@@ -418,6 +597,10 @@ def render_document(
     cw, ch = min(width, rw), min(height, rh)
     if is_gameplay(framing):
         geometry = gameplay_geometry(framing, sw, sh, width, height)
+    elif framing.layout == "split":
+        geometry = split_geometry(framing, sw, sh, width, height)
+    elif camera:
+        geometry = "null"  # each stretch below is already cropped by the camera path
     elif framing.fit == "contain" and framing.background == "blur":
         # The whole picture over a blurred, cropped copy of itself.
         geometry = (
@@ -454,10 +637,17 @@ def render_document(
     )
     audio = bool(probe.stdout.strip())
     filters, joins = [], []
+    if camera:
+        from .media.ffmpeg import output_fps_for
+
+        fps = output_fps_for(source)
     for index, segment in enumerate(document.segments):
-        filters.append(
-            f"[0:v]trim=start={segment.start}:end={segment.end},setpts=PTS-STARTPTS[v{index}]"
+        # The path is on the source's clock: it goes before the stretch starts counting from zero.
+        placed = (
+            camera_filter(framing, camera, sw, sh, width, height, segment.start, segment.end, fps)
+            if camera else "setpts=PTS-STARTPTS"
         )
+        filters.append(f"[0:v]trim=start={segment.start}:end={segment.end},{placed}[v{index}]")
         joins.append(f"[v{index}]")
         if audio:
             filters.append(
@@ -517,7 +707,7 @@ def render_document(
         )
         if ((cancel_dir or directory) / f"cancel-{job_id}").exists():
             raise InterruptedError("Export cancelled")
-        temporary.replace(output)
+        _while_in_use(lambda: temporary.replace(output), 30)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

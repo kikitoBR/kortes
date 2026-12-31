@@ -30,6 +30,7 @@ import {
   type ExportJob,
 } from "@/lib/editor/document";
 import { useSession } from "@/lib/auth-client";
+import { clipFileName } from "@/lib/clip-actions";
 import { trackClipExport } from "@/lib/clip-export-tracking";
 import { exportDraft } from "@/lib/editor/export-draft";
 import { editorRequest } from "./use-editor";
@@ -41,6 +42,7 @@ export interface ClipSummary {
   clip_order: number;
   duration: number;
   text: string;
+  hook_title?: string | null;
   video_url: string;
 }
 interface Job extends ExportJob {
@@ -185,6 +187,7 @@ export function ExportPanel({
           preset,
           control.signal,
           setProgress,
+          clipFileName(clip),
         );
         if (userId) void trackClipExport({ userId, surface: "editor", format: preset });
         toast.success("Vídeo exportado");
@@ -400,11 +403,16 @@ export function ExportPanel({
                               ? "Falhou"
                               : job.status === "queued"
                                 ? "Na fila"
-                                : job.status}
+                                : "Cancelado"}
                       </Badge>
                     </p>
                     {job.error && (
                       <p className="text-xs text-destructive">{job.error}</p>
+                    )}
+                    {job.saved && (
+                      <p className="truncate text-xs text-muted-foreground" title={job.saved}>
+                        Salvo na pasta dos cortes: {job.saved}
+                      </p>
                     )}
                     {job.status === "rendering" && (
                       <Progress

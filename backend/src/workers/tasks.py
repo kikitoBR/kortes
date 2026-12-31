@@ -321,6 +321,10 @@ async def warm_up(ctx):
     import threading
 
     threading.Thread(target=importlib.import_module, args=("src.services.task_service",), daemon=True).start()
+    from ..desktop import release_dead_jobs, report_restart
+
+    await release_dead_jobs(ctx["redis"], WorkerSettings.queue_name)
+    await report_restart()
 
 
 class WorkerSettings:

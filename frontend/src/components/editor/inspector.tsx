@@ -39,24 +39,33 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { TitleStylePicker } from "@/components/title-style-picker";
+import { DEFAULT_TITLE_STYLE } from "@/lib/title-style";
 import { WebcamRegionPicker } from "@/components/webcam-region-picker";
 import {
   DEFAULT_EFFECTS,
   clamp,
+  followsCamera,
+  heldX,
   isGameplay,
+  isSplit,
+  outputSize,
   replaceWords,
   resizeWebcam,
   uid,
   type EditDocument,
   type CaptionStyle,
   type EditorState,
+  type EditorTitle,
+  type Framing,
 } from "@/lib/editor/document";
 import { cn } from "@/lib/utils";
 import { Field, Panel, Range, Section } from "./studio-ui";
 export type InspectorTab = "captions" | "framing" | "audio" | "effects";
 
 const TABS = [
-  ["captions", "Legendas", Captions],
+  ["captions", "Textos", Captions],
   ["framing", "Enquadramento", Crop],
   ["audio", "Áudio", Volume2],
   ["effects", "Efeitos", Palette],
@@ -112,6 +121,15 @@ function SwitchRow({
   );
 }
 
+const FONT_LABELS: Record<string, string> = {
+  "TikTokSans-Regular": "TikTok Sans",
+  "Poppins-ExtraBold": "Poppins Extra Bold",
+  THEBOLDFONT: "The Bold Font",
+};
+/** "Montserrat-Variable-wght" → "Montserrat". */
+const fontLabel = (name: string) =>
+  FONT_LABELS[name] ?? name.replace(/-(Variable.*|Regular)$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ");
+
 interface Props {
   doc: EditDocument;
   asset: EditorState;
@@ -140,14 +158,35 @@ export function Inspector({
     [applying, setApplying] = useState(false),
     [pickerOpen, setPickerOpen] = useState(false);
   const landscape = asset.width / Math.max(1, asset.height) > 1.2,
-    gameplay = isGameplay(doc.framing);
-  const layoutValue = !gameplay
+    gameplay = isGameplay(doc.framing),
+    split = isSplit(doc.framing),
+    following = followsCamera(doc.framing, asset.camera),
+    ownSplit = asset.split ?? doc.framing.split ?? asset.original.framing.split;
+  const layoutValue = split
+    ? "split"
+    : !gameplay
     ? "single"
     : doc.framing.layout === "float"
       ? "float"
       : doc.framing.camPosition === "bottom"
         ? "game_top"
         : "cam_top";
+  const title: EditorTitle = doc.title ?? { ...DEFAULT_TITLE_STYLE, enabled: false, text: "" },
+    [titleLook, setTitleLook] = useState(false);
+  const changeTitle = (change: Partial<EditorTitle>) =>
+    update((d) => ({ ...d, title: { ...title, ...d.title, ...change } }), "title");
+  const frame = (change: Partial<Framing>, group?: string) =>
+    update((d) => ({ ...d, framing: { ...d.framing, ...change } }), group);
+  // Letting go of the camera keeps the picture where it is at this moment.
+  const setFollow = (follow: boolean) => {
+    if (follow || !asset.camera) return frame({ follow });
+    const size = outputSize(doc, asset.width, asset.height);
+    frame({ follow, x: heldX(doc.framing, asset.camera, asset.width, asset.height, size.width, size.height, time) });
+  };
+  const looks = asset.captionLooks,
+    ownLook = asset.original.captions.template,
+    look = doc.captions.template ? looks?.[doc.captions.template] : undefined;
+  const fonts = [...new Set(["TikTokSans-Regular", "Poppins-ExtraBold", "THEBOLDFONT", doc.captions.font, ...Object.keys(asset.fonts ?? {})])];
   const enterGameplay = (variant: "cam_top" | "game_top" | "float" = "cam_top") => {
     const layout = variant === "float" ? "float" : "gameplay";
     const camPosition: "top" | "bottom" = variant === "game_top" ? "bottom" : "top";
@@ -228,7 +267,25 @@ export function Inspector({
                 />
               }
             >
-              <div className="grid grid-cols-3 gap-2">
+              <div className={cn("grid gap-2", ownLook ? "grid-cols-4" : "grid-cols-3")}>
+                {ownLook && (
+                  <button
+                    aria-pressed={!!look}
+                    title="A legenda como saiu no corte"
+                    className={cn(
+                      "rounded-lg border p-1.5 text-left transition-colors outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                      look && "border-primary ring-1 ring-primary",
+                    )}
+                    onClick={() => caption({ ...asset.original.captions, enabled: true })}
+                  >
+                    <span className="flex h-10 items-center justify-center rounded-md bg-stone-900 text-xs font-bold text-white">
+                      <span style={{ color: asset.original.captions.color }}>
+                        Sua <span style={{ color: asset.original.captions.accent }}>história</span>
+                      </span>
+                    </span>
+                    <span className="block px-0.5 pt-1.5 text-xs font-medium">Do corte</span>
+                  </button>
+                )}
                 {(
                   [
                     ["Limpo", false, "#FFFFFF"],
@@ -237,6 +294,7 @@ export function Inspector({
                   ] as const
                 ).map(([name, background, accent]) => {
                   const active =
+                    !look &&
                     doc.captions.background === background &&
                     doc.captions.accent.toUpperCase() === accent;
                   return (
@@ -247,7 +305,7 @@ export function Inspector({
                         "rounded-lg border p-1.5 text-left transition-colors outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50",
                         active && "border-primary ring-1 ring-primary",
                       )}
-                      onClick={() => caption({ background, accent })}
+                      onClick={() => caption({ background, accent, template: null })}
                     >
                       <span className="flex h-10 items-center justify-center rounded-md bg-stone-900 text-xs font-bold text-white">
                         <span
@@ -270,18 +328,18 @@ export function Inspector({
                 <Select
                   value={doc.captions.font}
                   onValueChange={(font) =>
-                    caption({ font: font as CaptionStyle["font"] })
+                    caption({ font })
                   }
                 >
                   <SelectTrigger aria-label="Fonte das legendas" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="TikTokSans-Regular">TikTok Sans</SelectItem>
-                    <SelectItem value="Poppins-ExtraBold">
-                      Poppins Extra Bold
-                    </SelectItem>
-                    <SelectItem value="THEBOLDFONT">The Bold Font</SelectItem>
+                    {fonts.map((font) => (
+                      <SelectItem key={font} value={font}>
+                        {fontLabel(font)}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </Field>
@@ -289,7 +347,7 @@ export function Inspector({
                 label="Tamanho da legenda"
                 value={doc.captions.size}
                 min={20}
-                max={100}
+                max={Math.max(100, doc.captions.size)}
                 onChange={(size) => caption({ size })}
               />
               <Range
@@ -314,12 +372,14 @@ export function Inspector({
                   onChange={(accent) => caption({ accent })}
                 />
               </div>
-              <SwitchRow
-                id="caption-background"
-                label="Fundo do texto"
-                checked={doc.captions.background}
-                onChange={(background) => caption({ background })}
-              />
+              {!look && (
+                <SwitchRow
+                  id="caption-background"
+                  label="Fundo do texto"
+                  checked={doc.captions.background}
+                  onChange={(background) => caption({ background })}
+                />
+              )}
               <div className="flex items-center justify-between gap-3">
                 <Label className="text-sm font-normal">Palavras por legenda</Label>
                 <Select
@@ -370,7 +430,7 @@ export function Inspector({
                         localStorage.getItem("supoclip-caption-style") ||
                           "null",
                       );
-                      if (style?.font && style?.size) caption(style);
+                      if (style?.font && style?.size) caption({ template: null, ...style });
                       else toast.info("Salve um estilo primeiro");
                     } catch {
                       toast.error("Não foi possível carregar o estilo salvo");
@@ -396,6 +456,43 @@ export function Inspector({
                   {applying ? "Aplicando…" : "Aplicar a todos os clipes"}
                 </Button>
               </div>
+            </Section>
+            <Separator />
+            <Section
+              title="Título"
+              description="A frase grande que aparece sobre o vídeo."
+              action={
+                <Switch
+                  aria-label="Exibir título"
+                  checked={title.enabled}
+                  onCheckedChange={(enabled) => changeTitle({ enabled })}
+                />
+              }
+            >
+              {title.enabled && (
+                <>
+                  <Input
+                    aria-label="Texto do título"
+                    placeholder="Escreva o título"
+                    maxLength={64}
+                    value={title.text}
+                    onChange={(e) => changeTitle({ text: e.target.value })}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    aria-expanded={titleLook}
+                    onClick={() => setTitleLook((open) => !open)}
+                  >
+                    <Palette />
+                    {titleLook ? "Fechar estilo do título" : "Mudar estilo do título"}
+                  </Button>
+                  {titleLook && (
+                    <TitleStylePicker value={title} onChange={(style) => changeTitle(style)} showPreview={false} />
+                  )}
+                </>
+              )}
             </Section>
             <Separator />
             <Section
@@ -656,7 +753,9 @@ export function Inspector({
                 <Section
                   title="Layout"
                   description={
-                    layoutValue === "cam_top"
+                    layoutValue === "split"
+                      ? "As duas pessoas aparecem ao mesmo tempo, uma em cima da outra."
+                      : layoutValue === "cam_top"
                       ? "A webcam vai em cima e o jogo embaixo, como nos cortes de live."
                       : layoutValue === "game_top"
                         ? "O jogo vai em cima e a reação embaixo: bom quando a jogada é o principal."
@@ -672,7 +771,8 @@ export function Inspector({
                     className="w-full"
                     value={layoutValue}
                     onValueChange={(layout) => {
-                      if (layout === "cam_top" || layout === "game_top" || layout === "float") enterGameplay(layout);
+                      if (layout === "split" && ownSplit) frame({ layout: "split", split: doc.framing.split ?? ownSplit, x: 0.5, y: 0.5, zoom: 1 });
+                      else if (layout === "cam_top" || layout === "game_top" || layout === "float") enterGameplay(layout);
                       else if (layout === "single")
                         update((d) => ({
                           ...d,
@@ -682,6 +782,7 @@ export function Inspector({
                             x: 0.5,
                             y: 0.5,
                             zoom: 1,
+                            follow: !!asset.camera,
                           },
                         }));
                     }}
@@ -692,6 +793,7 @@ export function Inspector({
                         ["cam_top", "Webcam em cima"],
                         ["game_top", "Jogo em cima"],
                         ["float", "Webcam flutuando"],
+                        ...(ownSplit ? [["split", "Tela dividida"] as const] : []),
                       ] as const
                     ).map(([value, label]) => (
                       <ToggleGroupItem key={value} value={value} className="h-auto flex-1 whitespace-normal py-1.5 text-[11px] leading-tight">
@@ -756,7 +858,7 @@ export function Inspector({
                   </Button>
                 )}
               </Section>
-            ) : (
+            ) : split ? null : (
             <Section
               title="Enquadramento"
               description="Arraste o vídeo na pré-visualização para manter o foco no assunto."
@@ -826,6 +928,21 @@ export function Inspector({
                   </ToggleGroupItem>
                 </ToggleGroup>
               </Field>
+              {asset.camera && doc.framing.fit === "cover" && doc.framing.aspect !== "original" && (
+                <div className="space-y-1.5">
+                  <SwitchRow
+                    id="follow-speaker"
+                    label="Seguir quem fala"
+                    checked={following}
+                    onChange={setFollow}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {following
+                      ? "A câmera acompanha a pessoa, com o zoom por cima."
+                      : "A câmera está parada onde você deixou."}
+                  </p>
+                </div>
+              )}
               {doc.framing.fit === "contain" && doc.framing.aspect !== "original" && (
                 <Field label="Fundo">
                   <ToggleGroup
@@ -853,13 +970,15 @@ export function Inspector({
               )}
             </Section>
             )}
-            <Separator />
+            {!split && <Separator />}
             <Section
-              title={gameplay ? "Jogo" : "Posição"}
+              title={gameplay ? "Jogo" : split ? "Aproximação" : "Posição"}
               description={
                 gameplay
                   ? "Zoom e posição do jogo na parte de baixo."
-                  : undefined
+                  : split
+                    ? "Arraste cada pessoa na pré-visualização para movê-la."
+                    : undefined
               }
             >
               <Range
@@ -876,45 +995,40 @@ export function Inspector({
                   )
                 }
               />
-              <Range
-                label="Posição horizontal"
-                min={0}
-                max={100}
-                value={doc.framing.x * 100}
-                unit="%"
-                onChange={(x) =>
-                  update(
-                    (d) => ({ ...d, framing: { ...d.framing, x: x / 100 } }),
-                    "position",
-                  )
-                }
-              />
-              <Range
-                label="Posição vertical"
-                min={0}
-                max={100}
-                value={doc.framing.y * 100}
-                unit="%"
-                onChange={(y) =>
-                  update(
-                    (d) => ({ ...d, framing: { ...d.framing, y: y / 100 } }),
-                    "position",
-                  )
-                }
-              />
+              {!following && !split && (
+                <Range
+                  label="Posição horizontal"
+                  min={0}
+                  max={100}
+                  value={doc.framing.x * 100}
+                  unit="%"
+                  onChange={(x) => frame({ x: x / 100, follow: false }, "position")}
+                />
+              )}
+              {!split && (
+                <Range
+                  label="Posição vertical"
+                  min={0}
+                  max={100}
+                  value={doc.framing.y * 100}
+                  unit="%"
+                  onChange={(y) => frame({ y: y / 100 }, "position")}
+                />
+              )}
               <Button
                 size="sm"
                 variant="outline"
                 className="w-full"
                 onClick={() =>
-                  update((d) => ({
-                    ...d,
-                    framing: { ...d.framing, x: 0.5, y: 0.5, zoom: 1 },
-                  }))
+                  frame(
+                    split
+                      ? { zoom: 1, split: ownSplit }
+                      : { x: 0.5, y: 0.5, zoom: 1, ...(gameplay ? {} : { follow: !!asset.camera }) },
+                  )
                 }
               >
                 <AlignCenter />
-                {gameplay ? "Centralizar jogo" : "Centralizar assunto"}
+                {gameplay ? "Centralizar jogo" : split ? "Voltar ao enquadramento do corte" : "Centralizar assunto"}
               </Button>
             </Section>
             <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>

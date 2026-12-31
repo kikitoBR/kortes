@@ -474,6 +474,15 @@ def detect_speaker_reframe_plan(clip_path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
+def split_boxes(plan: Dict[str, Any], width: int, height: int) -> List[Dict[str, float]]:
+    """The two boxes of a split screen (top, bottom) as fractions of the frame."""
+    return [
+        {"x": round(r["tile_x"] / width, 4), "y": round(r["tile_y"] / height, 4),
+         "w": round(r["tile_w"] / width, 4), "h": round(r["tile_h"] / height, 4)}
+        for r in (plan["regions"]["left"], plan["regions"]["right"])
+    ]
+
+
 # Gameplay layout: facecam stacked on top of the cropped game (both 1080 wide).
 GAMEPLAY_CAM_H = 768
 GAMEPLAY_GAME_H = 1920 - GAMEPLAY_CAM_H
@@ -1495,8 +1504,10 @@ def render_reframed_clip_ffmpeg(
         if not on_framing:
             return None
         try:
-            return crop_framing(video_filter, width, height, ffprobe_duration(input_path))
-        except Exception as exc:  # only the page's show depends on it
+            from ..editor_look import read_plan
+
+            return read_plan(video_filter, width, height, ffprobe_duration(input_path))
+        except Exception as exc:  # the page's show and the editor's first framing depend on it
             logger.debug("Crop path not readable: %s", exc)
             return None
 
@@ -1584,12 +1595,7 @@ def render_reframed_clip_ffmpeg(
             "-movflags", "+faststart",
             str(output_path),
         ]
-        boxes = [
-            {"x": round(r["tile_x"] / width, 4), "y": round(r["tile_y"] / height, 4),
-             "w": round(r["tile_w"] / width, 4), "h": round(r["tile_h"] / height, 4)}
-            for r in (left, right)
-        ]
-        return encode(command, {"split": boxes}).returncode == 0, 1080, 1920
+        return encode(command, {"split": split_boxes(plan, width, height)}).returncode == 0, 1080, 1920
 
     # Default "vertical": the crop follows whoever talks and always fills the frame.
     # "vertical_pan" (the old "Seguir orador") is the same thing.

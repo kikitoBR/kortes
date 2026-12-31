@@ -18,6 +18,7 @@ from .media.common import (
     get_template,
     logger,
     normalize_source_ranges,
+    save_clip_framing,
     save_clip_source_ranges,
     shutil,
     source_range_bounds,
@@ -455,7 +456,12 @@ def create_optimized_clip(
                 except Exception as exc:
                     logger.warning("Speaker turn extraction failed: %s", exc)
 
+            framed: Dict[str, Any] = {}
+
             def on_framing(framing: Optional[Dict[str, Any]]) -> None:
+                framed["framing"] = framing
+                if not show_hook:
+                    return
                 # The crop the encode is about to make (it follows the face), for the page's show.
                 # With one, the clip is framed normally: a webcam layout that found nothing drops its regions.
                 show_hook(stage="render", render=0.0, framing=framing, **({"regions": None} if framing else {}))
@@ -479,7 +485,7 @@ def create_optimized_clip(
                 webcam_region=webcam_region,
                 gameplay_regions=gameplay_regions,
                 gameplay_checked=gameplay_checked,
-                on_framing=on_framing if show_hook else None,
+                on_framing=on_framing,
                 on_progress=on_progress if show_hook else None,
             )
             if preview_thread:
@@ -492,6 +498,11 @@ def create_optimized_clip(
                 apply_hook_rewind(final_clip_path, rewind_at)
 
             shutil.move(str(final_clip_path), str(output_path))
+            if framed.get("framing"):
+                try:
+                    save_clip_framing(output_path, framed["framing"])
+                except OSError:
+                    logger.debug("Framing not kept with the clip", exc_info=True)
             logger.info(f"Successfully created clip with ffmpeg: {output_path}")
             return True
 

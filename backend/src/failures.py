@@ -29,7 +29,7 @@ def user_message(error: BaseException) -> str:
     return str(error).strip() or "Algo deu errado com este vídeo. Clique em Retomar para tentar de novo."
 
 
-def _scrub(text: str) -> str:
+def scrub(text: str) -> str:
     """Without keys, links' parameters and the person's folders."""
     text = re.sub(r"\b(?:kl|ks|sk|pk)[_-][A-Za-z0-9_-]{6,}", "[chave]", text)
     text = re.sub(r"(?i)\bbearer\s+\S+", "[chave]", text)
@@ -68,10 +68,13 @@ def failure_report(error: BaseException, stage: str = "") -> str:
     """One line for the panel: the step, the error, and the PC's memory."""
     if str(error) == "Task cancelled":
         return "Cancelado pelo cliente"
-    message = _scrub(str(error))
+    message = scrub(str(error))
     name = type(error).__name__
     detail = message if name == "Exception" and message else f"{name}: {message}" if message else name
     memory = memory_gb()
     tail = f" · PC com {memory} GB de memória" if memory else ""
-    head = f"{_scrub(stage).rstrip('. ')} · " if stage else ""
-    return (head + detail)[: REPORT_MAX - len(tail)] + tail
+    head = f"{scrub(stage).rstrip('. ')} · " if stage else ""
+    room = REPORT_MAX - len(tail) - len(head)
+    if len(detail) > room:  # a tool's log says what went wrong at its end
+        detail = f"{detail[:90]} … {detail[-(room - 93):]}"
+    return head + detail + tail

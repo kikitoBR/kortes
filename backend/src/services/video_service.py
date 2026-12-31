@@ -431,7 +431,10 @@ class VideoService:
                     end_seconds,
                     cleanup_settings,
                 )
-            keep_ranges = extend_keep_ranges_to_sentence_boundary(video_path, keep_ranges)
+            if not provided_keep_ranges:
+                # Given cuts are the ready clip's own (a new title, new styling): longer, they would
+                # show words that are not in its text and undo a trim made by hand.
+                keep_ranges = extend_keep_ranges_to_sentence_boundary(video_path, keep_ranges)
             window_of = getattr(clip_source, "window", None) if clip_source is not None else None
             window = window_of(*source_range_bounds(keep_ranges)) if window_of and keep_ranges else None
             if window:

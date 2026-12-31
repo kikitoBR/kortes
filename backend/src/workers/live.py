@@ -321,6 +321,10 @@ async def startup(ctx: Dict[str, Any]) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=32))
+    from ..desktop import release_dead_jobs, report_restart
+
+    await release_dead_jobs(ctx["redis"], LiveWorkerSettings.queue_name)
+    await report_restart()
 
 
 class LiveWorkerSettings:

@@ -48,6 +48,8 @@ const MEANINGS: Record<string, Meaning> = {
   unreachable: { title: "O app não conseguiu falar com o site", effect: "O vídeo foi transcrito no PC do cliente.", action: "Se for um cliente só, deve ser a internet dele. Se forem vários, o site pode ter caído.", tone: "warn" },
   slow: { title: "Transcrição demorou demais", effect: "Essa parte foi feita no PC do cliente.", action: "A API estava lenta ou com fila. Conectar outra conta ajuda.", tone: "warn" },
   app: { title: "Erro no app ao transcrever", effect: "Essa parte foi feita no PC do cliente.", action: "Veja o detalhe.", tone: "warn" },
+  editor: { title: "Editor falhou no PC do cliente", effect: "O corte não abriu, não exportou ou não juntou no editor. A edição do cliente continua salva.", action: "Veja o detalhe. Se repetir com vários clientes, precisa de correção no Kortes.", tone: "danger" },
+  restart: { title: "Uma parte do app parou e religou sozinha", effect: "O Kortes continuou o que estava fazendo.", action: "Veja o detalhe. Se repetir com o mesmo cliente, pode ser falta de memória ou antivírus.", tone: "warn" },
   server: { title: "Erro no site", effect: "Um pedido do app ou uma página do site falhou.", action: "Veja o detalhe. Se continuar, precisa de correção.", tone: "danger" },
   mail: { title: "E-mail não enviado", effect: "O cliente não recebeu o e-mail.", action: "Confira o envio de e-mails do site e fale com o cliente, se precisar.", tone: "danger" },
   payment: { title: "Pagamento não liberou o plano", effect: "A Kirvano avisou, mas o site não conseguiu aplicar.", action: "Veja em Pagamentos e, se for uma compra de verdade, libere o plano em Clientes.", tone: "danger" },

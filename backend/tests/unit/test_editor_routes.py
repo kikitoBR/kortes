@@ -8,6 +8,7 @@ import pytest
 from src.api.routes import editor
 from src.database import get_db
 from src.editor_document import EditDocument, atomic_json, editor_dir
+from src.editor_look import LOOK_VERSION
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ async def client(tmp_path, monkeypatch):
     ).model_dump()
     atomic_json(directory / "draft.json", {"revision": 0, "document": doc})
     atomic_json(directory / "original.json", doc)
-    atomic_json(directory / "asset.json", {"status": "ready", "duration": 2})
+    atomic_json(directory / "asset.json", {"status": "ready", "duration": 2, "look": LOOK_VERSION})
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as http:

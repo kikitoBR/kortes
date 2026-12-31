@@ -5,6 +5,7 @@ Clip editing helpers for trim/split/merge/caption/export workflows.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 import subprocess
@@ -326,6 +327,43 @@ def overlay_custom_captions(
     return output_path
 
 
+def _align_words(words: List[str], timed_words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Words not one for one with the timed ones (some were added, removed or joined): the same ones
+    keep their own time, and only what changed is spread over the moment it is in."""
+    from .emoji_captions import normalize_token
+
+    def spread(chunk: List[str], start: float, end: float) -> List[Dict[str, Any]]:
+        step = max(end - start, 0.05 * len(chunk)) / len(chunk)
+        return [
+            {"text": word, "start": start + i * step, "end": start + (i + 1) * step, "confidence": 1.0}
+            for i, word in enumerate(chunk)
+        ]
+
+    timed = [(float(word["start"]), float(word["end"])) for word in timed_words]
+    tokens = [normalize_token(word) or word for word in words]
+    spoken = [normalize_token(str(word.get("text", ""))) or str(word.get("text", "")) for word in timed_words]
+    result: List[Dict[str, Any]] = []
+    for kind, a, b, c, d in SequenceMatcher(None, tokens, spoken, autojunk=False).get_opcodes():
+        if kind == "equal" or (kind == "replace" and b - a == d - c):
+            result += [
+                {"text": word, "start": start, "end": end, "confidence": 1.0}
+                for word, (start, end) in zip(words[a:b], timed[c:d])
+            ]
+        elif b > a:
+            # Added words take the pause they fall in, or a little of the word before.
+            start = timed[c][0] if d > c else timed[c - 1][1] if c else timed[0][0]
+            end = timed[d - 1][1] if d > c else timed[c][0] if c < len(timed) else start
+            if d == c and c and end - start < 0.12 * (b - a):
+                start = max(timed[c - 1][0] + 0.05, start - 0.12 * (b - a))
+                result[-1]["end"] = min(result[-1]["end"], start)
+            result += spread(words[a:b], start, end)
+    for before, word in zip(result, result[1:]):
+        # Never two words on the same moment.
+        word["start"] = max(word["start"], before["start"] + 0.05)
+        word["end"] = max(word["end"], word["start"] + 0.05)
+    return result
+
+
 def _caption_words_with_timings(
     words: List[str],
     timed_words: List[Dict[str, Any]],
@@ -346,20 +384,7 @@ def _caption_words_with_timings(
                 for word, timed in zip(words, timed_words)
             ]
 
-        # Word counts differ: spread the edited words proportionally across the
-        # spoken span so timings stay strictly increasing (no stacked words).
-        span_start = float(timed_words[0]["start"])
-        span_end = max(float(timed_words[-1]["end"]), span_start + 0.05 * edited_count)
-        step = (span_end - span_start) / edited_count
-        return [
-            {
-                "text": word,
-                "start": span_start + index * step,
-                "end": span_start + (index + 1) * step,
-                "confidence": 1.0,
-            }
-            for index, word in enumerate(words)
-        ]
+        return _align_words(words, timed_words)
 
     word_duration = max(duration / max(len(words), 1), 0.1)
     return [

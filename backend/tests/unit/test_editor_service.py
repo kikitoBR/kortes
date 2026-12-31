@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.editor_document import EditDocument, atomic_json, editor_dir
+from src.editor_look import LOOK_VERSION
 from src.services.editor_service import combine_editor, prepare_editor, read_state
 
 
@@ -76,7 +77,8 @@ async def test_combine_worker_keeps_inputs_and_creates_editable_draft(
         reorder_task_clips=AsyncMock(),
     )
     service = SimpleNamespace(
-        clip_repo=repository, _seconds_to_mmss=lambda s: f"00:{int(s):02d}"
+        clip_repo=repository, _seconds_to_mmss=lambda s: f"00:{int(s):02d}",
+        _load_task_source_settings=AsyncMock(return_value={}),
     )
 
     @asynccontextmanager
@@ -192,7 +194,7 @@ async def test_prefetch_prepares_the_next_unprepared_clip_in_the_window(tmp_path
     enqueue = AsyncMock(return_value="job")
     monkeypatch.setattr(JobQueue, "enqueue_job", enqueue)
     # b is already prepared; c is next; d is past the window of 2.
-    atomic_json(editor_dir(str(tmp_path), "task", "b", "b.mp4") / "asset.json", {"status": "ready"})
+    atomic_json(editor_dir(str(tmp_path), "task", "b", "b.mp4") / "asset.json", {"status": "ready", "look": LOOK_VERSION})
     (editor_dir(str(tmp_path), "task", "b", "b.mp4") / "draft.json").write_text("{}")
     (editor_dir(str(tmp_path), "task", "b", "b.mp4") / "original.json").write_text("{}")
 

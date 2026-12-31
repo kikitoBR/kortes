@@ -24,16 +24,22 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
+  cameraRect,
   clamp,
   editDuration,
+  followsCamera,
   frameRect,
   gameplayTiles,
+  heldX,
   isGameplay,
+  isSplit,
   outputSize,
   outputTime,
+  splitTiles,
   timecode,
   type EditDocument,
   type EditorState,
+  type SplitBoxes,
   type WebcamBox,
 } from "@/lib/editor/document";
 import { drawEditorFrame, loadEditorFont } from "@/lib/editor/render";
@@ -82,16 +88,27 @@ export function Preview({
     startX: number;
     startY: number;
     captionY: number;
-    /** Gameplay layout: which tile the drag started on. */
-    zone: "frame" | "webcam" | "game";
+    /** Layouts with two pictures: which one the drag started on. */
+    zone: "frame" | "webcam" | "game" | "top" | "bottom";
+    /** Following the camera: the picture is only held in place once dragged sideways. */
+    following: boolean;
     webcam: WebcamBox | null;
+    split: SplitBoxes | null;
   } | null>(null);
   const size = outputSize(doc, asset.width, asset.height);
-  const gameplay = isGameplay(doc.framing);
+  const gameplay = isGameplay(doc.framing),
+    split = isSplit(doc.framing),
+    following = followsCamera(doc.framing, asset.camera);
   // Where the webcam and the game show, in output pixels (for the labels).
   const labelTiles = isGameplay(doc.framing)
-    ? gameplayTiles(doc.framing, asset.width, asset.height, size.width, size.height)
-    : null;
+    ? (({ cam, game }) => [["Webcam", cam.tile], ["Jogo", game.tile]] as const)(
+        gameplayTiles(doc.framing, asset.width, asset.height, size.width, size.height),
+      )
+    : isSplit(doc.framing)
+      ? (({ top, bottom }) => [["Em cima", top.tile], ["Embaixo", bottom.tile]] as const)(
+          splitTiles(doc.framing, asset.width, asset.height, size.width, size.height),
+        )
+      : null;
   const inWebcamTile = (px: number, py: number, w: number, h: number) => {
     if (!isGameplay(doc.framing)) return false;
     const { tile } = gameplayTiles(doc.framing, asset.width, asset.height, w, h).cam;
@@ -186,13 +203,17 @@ export function Preview({
           drawEditorFrame(
             context,
             doc,
+            asset,
             video.videoWidth || asset.width,
             video.videoHeight || asset.height,
-            outputTime(
-              doc,
-              Math.min(segmentIndex, doc.segments.length - 1),
-              video.currentTime,
-            ),
+            {
+              at: outputTime(
+                doc,
+                Math.min(segmentIndex, doc.segments.length - 1),
+                video.currentTime,
+              ),
+              source: video.currentTime,
+            },
             (rect) =>
               context.drawImage(video, rect.x, rect.y, rect.width, rect.height),
           );
@@ -201,7 +222,7 @@ export function Preview({
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [asset.height, asset.width, doc, loop, segmentIndex, select, videoRef]);
+  }, [asset, doc, loop, segmentIndex, select, videoRef]);
   const step = (direction: number) => {
     const video = videoRef.current;
     if (!video) return;
@@ -218,6 +239,10 @@ export function Preview({
     : tab === "framing"
       ? gameplay
         ? "Arraste a webcam ou o jogo para reenquadrar cada um"
+        : split
+          ? "Arraste cada pessoa para reenquadrar"
+          : following
+            ? "Seguindo quem fala · arraste para os lados para fixar a câmera"
         : "Arraste o vídeo para reenquadrar · legendas permanecem no lugar"
       : tab === "captions"
         ? "Arraste verticalmente para posicionar as legendas"
@@ -294,11 +319,15 @@ export function Preview({
               drag.current = {
                 x: e.clientX,
                 y: e.clientY,
-                startX: doc.framing.x,
+                startX: followsCamera(doc.framing, asset.camera)
+                  ? heldX(doc.framing, asset.camera, asset.width, asset.height, box.width, box.height, videoRef.current?.currentTime ?? 0)
+                  : doc.framing.x,
                 startY: doc.framing.y,
                 captionY: doc.captions.y,
-                zone: !gameplay ? "frame" : inWebcamTile(e.clientX - box.left, e.clientY - box.top, box.width, box.height) ? "webcam" : "game",
+                following,
+                zone: split ? (e.clientY - box.top < box.height / 2 ? "top" : "bottom") : !gameplay ? "frame" : inWebcamTile(e.clientX - box.left, e.clientY - box.top, box.width, box.height) ? "webcam" : "game",
                 webcam: doc.framing.webcam ?? null,
+                split: doc.framing.split ?? null,
               };
               e.currentTarget.setPointerCapture(e.pointerId);
             }}
@@ -308,6 +337,22 @@ export function Preview({
                 deltaX = e.clientX - drag.current.x,
                 deltaY = e.clientY - drag.current.y;
               const start = drag.current;
+              if (tab === "framing" && isSplit(doc.framing) && start.split && (start.zone === "top" || start.zone === "bottom")) {
+                const side = start.zone,
+                  { rect } = splitTiles(doc.framing, asset.width, asset.height, box.width, box.height)[side],
+                  from = start.split[side];
+                const moved = {
+                  ...start.split,
+                  ...doc.framing.split,
+                  [side]: {
+                    ...from,
+                    x: clamp(from.x - deltaX / rect.width, 0, 1 - from.w),
+                    y: clamp(from.y - deltaY / rect.height, 0, 1 - from.h),
+                  },
+                };
+                update((d) => ({ ...d, framing: { ...d.framing, split: moved } }), `drag-${side}`);
+                return;
+              }
               if (tab === "framing" && start.zone !== "frame" && isGameplay(doc.framing)) {
                 const tiles = gameplayTiles(
                   doc.framing,
@@ -372,13 +417,16 @@ export function Preview({
                   "drag-caption",
                 );
               } else {
-                const rect = frameRect(
-                  doc.framing,
-                  asset.width,
-                  asset.height,
-                  box.width,
-                  box.height,
-                );
+                const rect = following
+                  ? cameraRect(doc.framing, asset.camera!, asset.width, asset.height, box.width, box.height, 0)
+                  : frameRect(
+                      doc.framing,
+                      asset.width,
+                      asset.height,
+                      box.width,
+                      box.height,
+                    );
+                if (start.following && Math.abs(deltaX) > 4 && rect.width - box.width > 1) start.following = false;
                 const x = clamp(
                     drag.current.startX +
                       (Math.abs(box.width - rect.width) > 1
@@ -396,7 +444,10 @@ export function Preview({
                     1,
                   );
                 update(
-                  (d) => ({ ...d, framing: { ...d.framing, x, y } }),
+                  (d) => ({
+                    ...d,
+                    framing: start.following ? { ...d.framing, y } : { ...d.framing, x, y, follow: false },
+                  }),
                   "drag-frame",
                 );
               }
@@ -408,9 +459,9 @@ export function Preview({
               drag.current = null;
             }}
           />
-          {gameplay && tab === "framing" && labelTiles && (
+          {tab === "framing" && labelTiles && (
             <div aria-hidden className="pointer-events-none absolute inset-0">
-              {([["Webcam", labelTiles.cam.tile], ["Jogo", labelTiles.game.tile]] as const).map(([name, tile]) => (
+              {labelTiles.map(([name, tile]) => (
                 <div
                   key={name}
                   className="absolute border border-dashed border-white/70"

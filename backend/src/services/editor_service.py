@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import subprocess
 import uuid
 
@@ -12,9 +13,11 @@ from ..editor_document import (
     EditDocument,
     atomic_json,
     editor_dir,
+    read_json,
     editor_lock,
     render_document,
 )
+from ..editor_look import LOOK_VERSION
 from ..utils.async_helpers import run_in_thread
 from ..media_storage import MediaStorage, STORAGE_ERRORS, media_work
 from ..media.common import WEBCAM_OUTPUT_FORMATS
@@ -51,10 +54,14 @@ def read_state(directory: Path):
     path = directory / "asset.json"
     if not path.exists():
         return {"status": "unprepared"}
-    state = json.loads(path.read_text())
+    state = read_json(path)
+    if state.get("status") == "ready" and state.get("look") != LOOK_VERSION:
+        # Prepared by an older version, or carried to a clip with new settings: preparing it again
+        # takes a moment (the video is there) and keeps the person's edits.
+        return {"status": "unprepared"}
     if state.get("status") == "ready":
-        state["draft"] = json.loads((directory / "draft.json").read_text())
-        state["original"] = json.loads((directory / "original.json").read_text())
+        state["draft"] = read_json(directory / "draft.json")
+        state["original"] = read_json(directory / "original.json")
     return state
 
 
@@ -317,6 +324,33 @@ def gameplay_framing(clip_path: Path, webcam_region=None, output_format: str = "
     }
 
 
+CARRIED = "carried.json"  # a draft waiting to be moved over a clip whose cuts changed
+
+
+def _same_ranges(first, second) -> bool:
+    return len(first) == len(second) and all(
+        abs(a - c) < 0.02 and abs(b - d) < 0.02 for (a, b), (c, d) in zip(first, second)
+    )
+
+
+def carried_draft(directory: Path, initial: dict, ranges, duration: float) -> dict:
+    """The draft a clip had before its moment changed, over the new cut (``initial`` without one)."""
+    from ..editor_look import move_document
+
+    path = directory / CARRIED
+    if not path.exists():
+        return initial
+    try:
+        old = read_json(path)
+        moved = move_document(
+            old["draft"], old["original"], initial, [tuple(r) for r in old["ranges"]], ranges, old["duration"], duration
+        )
+        return EditDocument.model_validate(moved).validate_duration(duration).model_dump()
+    except Exception:
+        logging.getLogger(__name__).warning("The draft could not be moved to the new cut", exc_info=True)
+        return initial
+
+
 async def prefetch_next_clip(task_id: str, clip_id: str, window: int):
     """Start preparing the first unprepared clip among the next ``window`` ones.
 
@@ -361,6 +395,56 @@ async def prefetch_next_clip(task_id: str, clip_id: str, window: int):
     return None
 
 
+def carry_editor(
+    temp_dir: str, task_id: str, clip_id: str, old: str, new: str, old_ranges=None, new_ranges=None,
+    new_text: bool = False,
+) -> bool:
+    """A clip rendered again keeps what was prepared and edited in the editor.
+
+    With the same cuts the editor's picture (no title, no captions) did not change and goes along;
+    the next opening gives the parts nobody touched the new look (``editor_look``). With other cuts
+    (``old_ranges``/``new_ranges``) or another text (``new_text``) only the draft goes, for the next
+    preparation to move it over.
+    """
+    source, target = (editor_dir(temp_dir, task_id, clip_id, name) for name in (old, new))
+    names = ("clean.mp4", "thumbnails.jpg", "original.json", "draft.json", "asset.json")
+    same_cuts = not new_text and (old_ranges is None or _same_ranges(old_ranges, new_ranges))
+    try:
+        with editor_lock(source):
+            if (source / CARRIED).exists() and not (source / "draft.json").exists():
+                # Remade twice without opening the editor in between.
+                target.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source / CARRIED, target / CARRIED)
+                MediaStorage().save_editor(target)
+                return True
+            if not all((source / n).exists() for n in names) or read_json(source / "asset.json").get("status") != "ready":
+                return False
+            target.mkdir(parents=True, exist_ok=True)
+            if not same_cuts:
+                atomic_json(target / CARRIED, {
+                    "draft": read_json(source / "draft.json")["document"],
+                    "original": read_json(source / "original.json"),
+                    "duration": read_json(source / "asset.json")["duration"],
+                    "ranges": [list(item) for item in old_ranges],
+                })
+                MediaStorage().save_editor(target)
+                return True
+            try:
+                os.link(source / names[0], target / names[0])
+            except OSError:
+                shutil.copy2(source / names[0], target / names[0])
+            for name in names[1:-1]:
+                shutil.copy2(source / name, target / name)
+            # Last: it is what says "ready". Without the look's version it is refreshed when opened.
+            asset = read_json(source / names[-1])
+            atomic_json(target / names[-1], {key: value for key, value in asset.items() if key not in {"look", "camera"}})
+        MediaStorage().save_editor(target)
+        return True
+    except Exception:
+        logging.getLogger(__name__).warning("The editor will prepare clip %s again", clip_id, exc_info=True)
+        return False
+
+
 @media_work
 async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetch: int = 0):
     from ..database import AsyncSessionLocal
@@ -371,8 +455,9 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
         load_cached_transcript_data,
         get_words_for_keep_ranges,
     )
+    from .. import editor_look
     from ..clip_editor import _caption_words_with_timings
-    from ..clip_source_map import load_clip_caption_settings, source_range_bounds
+    from ..clip_source_map import load_clip_caption_settings, load_clip_framing, source_range_bounds
     from .clip_source import ClipSource
 
     directory = editor_dir(get_config().temp_dir, task_id, clip_id, filename)
@@ -408,7 +493,69 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
             source_settings = await service._load_task_source_settings(task_id)
             caption_path = await run_in_thread(storage.local_path, clip["file_path"], metadata_only=True)
             caption_settings = load_clip_caption_settings(caption_path) or {}
+            clip_framing = await run_in_thread(load_clip_framing, caption_path)
+            output_format = source_settings.get("output_format")
             await db.close()
+
+            async def framing(clean, turns=None, words=None):
+                """(webcam layout, camera path, split screen) of the ready clip."""
+
+                def look():
+                    found = None
+                    if output_format in WEBCAM_OUTPUT_FORMATS:
+                        found = gameplay_framing(clean, source_settings.get("webcam_region"), output_format)
+                        if found:
+                            return found, None
+                    elif output_format not in editor_look.SPEAKER_FORMATS:
+                        return None, None
+                    return None, clip_framing or editor_look.plan_framing(clean, output_format, turns, words)
+
+                try:
+                    return await run_in_thread(look)
+                except Exception:
+                    logging.getLogger(__name__).warning("Framing the clip for the editor failed", exc_info=True)
+                    return None, None
+
+            def dress(metadata, gameplay, plan):
+                """What the page needs to show the clip as it is, and the draft's parts that say so."""
+                camera = editor_look.camera_from(plan, metadata["duration"])
+                split = editor_look.split_from(plan)
+                # Offered again when the user switches the draft to webcam + game (or to split screen).
+                metadata.update(gameplay=gameplay, camera=camera, split=split, look=LOOK_VERSION)
+                return {
+                    "framing": editor_look.clip_framing_document(output_format, gameplay, camera, split),
+                    "captions": editor_look.clip_captions(task, source_settings, caption_settings),
+                    "title": editor_look.clip_title(clip, source_settings),
+                }
+
+            def mark(words):
+                """The ready clip's words in the accent colour, marked so they can be seen and changed."""
+                found = editor_look.emphasised(words, caption_settings.get("highlight_words") or [])
+                return [{**word, "highlight": bool(word.get("highlight")) or i in found} for i, word in enumerate(words)]
+
+            files = ("clean.mp4", "draft.json", "original.json")
+            if all((directory / name).exists() for name in files):
+                # The video is ready; only how the clip looks is read again.
+                clean = directory / "clean.mp4"
+                metadata, (gameplay, plan) = await asyncio.gather(
+                    run_in_thread(make_assets, directory), framing(clean)
+                )
+                with editor_lock(directory):
+                    before, draft = read_json(directory / "original.json"), read_json(directory / "draft.json")
+                    first = not before["captions"].get("template")
+                    look = dress(metadata, gameplay, plan)
+                    fresh = {**before, **look, "words": mark(before["words"]) if first else before["words"]}
+                    if filename.startswith("combined_"):
+                        fresh = before  # joined in the editor: it already looks like its own draft
+                    fresh = EditDocument.model_validate(fresh).model_dump()
+                    document = editor_look.refresh_document(draft["document"], before, fresh)
+                    document = EditDocument.model_validate(document).model_dump()
+                    atomic_json(directory / "original.json", fresh)
+                    # A new revision, so a copy kept by the page does not win over it.
+                    atomic_json(directory / "draft.json", {"revision": draft["revision"] + 1, "document": document})
+                    atomic_json(directory / "asset.json", metadata)
+                prepared = True
+                return
             if source_type == "live":
                 # A live keeps only the minutes around each clip.
                 from ..live.archive import LiveClipSource
@@ -438,7 +585,6 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
                 )
             directory.mkdir(parents=True, exist_ok=True)
             clean = directory / "clean.mp4"
-            output_format = source_settings.get("output_format")
             # The webcam search reads frames with OpenCV, slow on a copied AV1 picture.
             # Joined in the editor, a clip carries its own volume and speed, not the source's.
             finished = caption_path if caption_path.is_file() and not filename.startswith("combined_") else None
@@ -464,23 +610,18 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
             if not rendered:
                 raise ValueError("Não foi possível preparar o vídeo original")
 
-            async def framing():
-                if output_format not in WEBCAM_OUTPUT_FORMATS:
-                    return None
+            turns, spoken = [], []
+            if not clip_framing and output_format in editor_look.SPEAKER_FORMATS and get_config().speaker_framing:
                 try:
-                    return await run_in_thread(
-                        gameplay_framing, clean, source_settings.get("webcam_region"), output_format
-                    )
-                except Exception:
-                    logging.getLogger(__name__).warning(
-                        "Gameplay framing for the editor failed", exc_info=True
-                    )
-                    return None
+                    from ..media.speaker_framing import build_clip_speaker_turns
 
-            # Both only read clean.mp4: thumbnails/waveform and the webcam search at once.
-            metadata, gameplay = await asyncio.gather(run_in_thread(make_assets, directory), framing())
-            # Offered again when the user switches the draft to webcam + game.
-            metadata["gameplay"] = gameplay
+                    turns, spoken = await run_in_thread(build_clip_speaker_turns, source, ranges)
+                except Exception:
+                    logging.getLogger(__name__).warning("Speaker turns for the editor failed", exc_info=True)
+            # Both only read clean.mp4: thumbnails/waveform and the framing at once.
+            metadata, (gameplay, plan) = await asyncio.gather(
+                run_in_thread(make_assets, directory), framing(clean, turns, spoken)
+            )
             transcript = load_cached_transcript_data(source)
             timed = get_words_for_keep_ranges(transcript, ranges) if transcript else []
             words = _caption_words_with_timings(
@@ -491,34 +632,8 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
                 EditDocument.model_validate(
                     {
                         "segments": [{"id": "original", "start": 0, "end": duration}],
-                        "framing": {
-                            "aspect": "original"
-                            if source_settings.get("output_format") == "original"
-                            else "vertical",
-                            **(
-                                {"fit": "contain", "background": "blur"}
-                                if output_format == "vertical_blur"
-                                else {}
-                            ),
-                            **(gameplay or {}),
-                        },
-                        "captions": {
-                            "enabled": source_settings.get("add_subtitles", True),
-                            "font": task.get("font_family")
-                            if task.get("font_family")
-                            in {
-                                "TikTokSans-Regular",
-                                "Poppins-ExtraBold",
-                                "THEBOLDFONT",
-                            }
-                            else "TikTokSans-Regular",
-                            "color": task.get("font_color") or "#FFFFFF",
-                            "y": max(
-                                0.1,
-                                min(0.9, caption_settings.get("position_y") or 0.78),
-                            ),
-                        },
-                        "words": [
+                        **dress(metadata, gameplay, plan),
+                        "words": mark([
                             {
                                 "id": f"word-{i}",
                                 "start": max(0, min(w["start"], duration - 0.01)),
@@ -527,7 +642,7 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
                             }
                             for i, w in enumerate(words)
                             if w["start"] < duration and w["end"] > 0
-                        ],
+                        ]),
                     }
                 )
                 .validate_duration(duration)
@@ -536,13 +651,16 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
             with editor_lock(directory):
                 if not (directory / "draft.json").exists():
                     atomic_json(
-                        directory / "draft.json", {"revision": 0, "document": initial}
+                        directory / "draft.json",
+                        {"revision": 0, "document": carried_draft(directory, initial, ranges, duration)},
                     )
                     atomic_json(directory / "original.json", initial)
+                    (directory / CARRIED).unlink(missing_ok=True)
                 atomic_json(directory / "asset.json", metadata)
             prepared = True
-    except Exception:
+    except Exception as exc:
         logging.getLogger(__name__).exception("Editor preparation failed")
+        await report_failure(exc, "Abrir um corte no editor")
         from ..youtube_utils import youtube_blocked_by_bot_check, youtube_bot_check_message
 
         error = (
@@ -562,11 +680,11 @@ async def prepare_editor(ctx, task_id: str, clip_id: str, filename: str, prefetc
         elif source is not None:
             await run_in_thread(storage.save_source_metadata, source)
         await run_in_thread(storage.save_editor, directory)
-    if prepared and prefetch > 0:
-        try:
-            await prefetch_next_clip(task_id, clip_id, prefetch)
-        except Exception:
-            logging.getLogger(__name__).warning("Editor prefetch failed", exc_info=True)
+        if prepared and prefetch > 0:
+            try:
+                await prefetch_next_clip(task_id, clip_id, prefetch)
+            except Exception:
+                logging.getLogger(__name__).warning("Editor prefetch failed", exc_info=True)
 
 
 @media_work
@@ -599,25 +717,63 @@ async def export_editor(ctx, task_id: str, clip_id: str, filename: str, job_id: 
             if not await run_in_thread(apply_watermark, directory / f"export-{job_id}.mp4"):
                 raise RuntimeError("watermark failed")
         await run_in_thread(MediaStorage().persist_editor_export, directory, job_id)
+        from ..desktop import export_clip
+
+        title = document.title.text.strip() if document.title.enabled else ""
+        saved = await export_clip(
+            task_id, str(directory / f"export-{job_id}.mp4"), int(clip.get("clip_order") or 1),
+            title or clip.get("hook_title"), edited=True,
+        )
         atomic_json(
-            directory / f"job-{job_id}.json", {"status": "completed", "progress": 100}
+            directory / f"job-{job_id}.json",
+            {"status": "completed", "progress": 100, **({"saved": saved.name} if saved else {})},
         )
     except InterruptedError:
         atomic_json(
             directory / f"job-{job_id}.json", {"status": "cancelled", "progress": 0}
         )
-    except Exception:
+    except Exception as exc:
         logging.getLogger(__name__).exception("Editor export failed")
+        await report_failure(exc, "Exportar no editor")
         atomic_json(
             directory / f"job-{job_id}.json",
             {
                 "status": "failed",
-                "error": "Export failed. Your draft is safe; retry the export.",
+                "error": "A exportação falhou. Sua edição está salva; tente exportar de novo.",
                 "progress": 0,
             },
         )
     finally:
         await run_in_thread(MediaStorage().save_editor, directory)
+
+
+async def report_failure(error: Exception, step: str) -> None:
+    """Painel → Problemas: the site sees nothing of what happens in the editor."""
+    from ..desktop import report_problem
+    from ..failures import failure_report
+
+    await report_problem("editor", failure_report(error, step))
+
+
+def joined_camera(entries: list[dict], duration: float) -> dict | None:
+    """The camera path over clips joined end to end, each following its own (or staying where it was put)."""
+    from ..editor_look import slice_camera
+
+    if not any(entry["state"].get("camera") for entry in entries):
+        return None
+    pieces, cursor = [], 0.0
+    for entry in entries:
+        framing, state = EditDocument.model_validate(entry["document"]).framing, entry["state"]
+        for segment in entry["document"]["segments"]:
+            length = segment["end"] - segment["start"]
+            path = slice_camera(state.get("camera"), segment["start"], segment["end"], cursor) if framing.follow else []
+            if not path:
+                shown = min(1.0, state["height"] * 9 / 16 / state["width"]) / framing.zoom
+                centre = round(framing.x * (1 - shown) + shown / 2, 4)
+                path = [[round(cursor, 3), round(cursor + length, 3), centre, centre]]
+            pieces += path
+            cursor += length
+    return {"pieces": pieces, "push": 0, "duration": round(duration, 3)} if pieces else None
 
 
 @media_work
@@ -691,6 +847,7 @@ async def combine_editor(ctx, task_id: str, clip_id: str, filename: str, job_id:
             "words": all_words,
         }
         document = EditDocument.model_validate(initial).validate_duration(cursor)
+        camera = joined_camera(entries, cursor)
         with tempfile.TemporaryDirectory(prefix="combine_", dir=directory) as temp:
             work = Path(temp)
             # Cancellation/progress files share the parent job for both render passes.
@@ -718,13 +875,25 @@ async def combine_editor(ctx, task_id: str, clip_id: str, filename: str, job_id:
                 raise InterruptedError()
             # The second pass watches the job's own cancel marker (no symlink:
             # Windows only lets administrators create them).
+            atomic_json(work / "asset.json", {"camera": camera})
             await run_in_thread(render_document, work, job_id, document, "tiktok", directory)
+            # Kortes Desktop free plan: joined cuts carry the Kortes mark like the others.
+            async with AsyncSessionLocal() as db:
+                free_plan = (await TaskService(db)._load_task_source_settings(task_id)).get("watermark")
+            if free_plan:
+                from ..media.watermark import apply_watermark
+
+                if not await run_in_thread(apply_watermark, work / f"export-{job_id}.mp4"):
+                    raise RuntimeError("watermark failed")
             new_filename = f"combined_{uuid.uuid4().hex}.mp4"
             clip_path = Path(get_config().temp_dir) / "clips" / new_filename
             clip_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(work / f"export-{job_id}.mp4", clip_path)
             save_clip_source_ranges(clip_path, ranges)
-            metadata = await run_in_thread(make_assets, work)
+            metadata = {
+                **await run_in_thread(make_assets, work), "camera": camera, "split": entries[0]["state"].get("split"),
+                "gameplay": entries[0]["state"].get("gameplay"), "look": LOOK_VERSION,
+            }
             # Finish durable export delivery before committing the new clip.
             # Cleanup may reclaim clip_path immediately after that commit.
             shutil.copy2(work / f"export-{job_id}.mp4", directory / f"export-{job_id}.mp4")
@@ -764,6 +933,7 @@ async def combine_editor(ctx, task_id: str, clip_id: str, filename: str, job_id:
                         0,
                         "Combined in the clip editor",
                         max(c["clip_order"] for c in clips) + 1,
+                        hook_title=document.title.text.strip() or None,
                         clip_id=new_id,
                         edited=True,
                     )
@@ -780,14 +950,15 @@ async def combine_editor(ctx, task_id: str, clip_id: str, filename: str, job_id:
         atomic_json(
             directory / f"job-{job_id}.json", {"status": "cancelled", "progress": 0}
         )
-    except Exception:
+    except Exception as exc:
         logging.getLogger(__name__).exception("Combining editor drafts failed")
+        await report_failure(exc, "Juntar cortes no editor")
         atomic_json(
             directory / f"job-{job_id}.json",
             {
                 "status": "failed",
                 "progress": 0,
-                "error": "Could not combine drafts. The original clips are unchanged.",
+                "error": "Não foi possível juntar os cortes. Os originais continuam como estavam.",
             },
         )
     finally:

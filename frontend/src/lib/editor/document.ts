@@ -1,3 +1,5 @@
+import type { TitleStyle } from "@/lib/title-style";
+
 export interface Segment {
   id: string;
   start: number;
@@ -12,13 +14,48 @@ export interface CaptionWord {
 }
 export interface CaptionStyle {
   enabled: boolean;
-  font: "TikTokSans-Regular" | "Poppins-ExtraBold" | "THEBOLDFONT";
+  font: string;
   size: number;
   color: string;
   accent: string;
   y: number;
   background: boolean;
   wordsPerLine: number;
+  /** The clip's own caption look (backend caption_templates); null or missing = the editor's plain styles. */
+  template?: string | null;
+}
+/** The on-screen title, in the same styles as the clip's. */
+export type EditorTitle = TitleStyle & { enabled: boolean; text: string };
+/** How a caption template is drawn (backend caption_templates). */
+export interface CaptionLook {
+  name: string;
+  highlight_color: string;
+  emphasis_color: string | null;
+  stroke_color: string | null;
+  stroke_width: number;
+  background: boolean;
+  word_box: boolean;
+  word_box_color: string | null;
+  uppercase: boolean;
+  shadow: boolean;
+  glow: boolean;
+  animation: "none" | "karaoke" | "pop" | "fade" | "bounce";
+  word_pop: boolean;
+  font_color: string;
+}
+/** How the export draws a font (backend font_registry.font_metrics). */
+export interface FontFacts {
+  scale: number;
+  ascent: number;
+  weight: number;
+  caps: boolean;
+}
+/** The clip's camera path: [start, end, centre at start, centre at end], centres as a share of the width. */
+export interface Camera {
+  pieces: [number, number, number, number][];
+  /** Slow zoom-in of a still camera over `duration` seconds. */
+  push: number;
+  duration: number;
 }
 /** Where the streamer's webcam sits, as 0-1 fractions of the source frame. */
 export interface WebcamBox {
@@ -26,6 +63,10 @@ export interface WebcamBox {
   y: number;
   w: number;
   h: number;
+}
+export interface SplitBoxes {
+  top: WebcamBox;
+  bottom: WebcamBox;
 }
 export interface Framing {
   aspect: "vertical" | "square" | "original";
@@ -36,10 +77,14 @@ export interface Framing {
   y: number;
   /**
    * "gameplay": webcam and game stacked (camPosition says which is on top);
-   * "float": the game fills the screen and the webcam floats top-left.
+   * "float": the game fills the screen and the webcam floats top-left;
+   * "split": two people stacked, each cut from their own box.
    */
-  layout?: "single" | "gameplay" | "float";
+  layout?: "single" | "gameplay" | "float" | "split";
   webcam?: WebcamBox | null;
+  split?: SplitBoxes | null;
+  /** The picture follows whoever is talking (the clip's camera path); `x` counts only with this off. */
+  follow?: boolean;
   camPosition?: "top" | "bottom";
   /** A picture fitted whole ("contain") sits on black or on a blurred fill. */
   background?: "black" | "blur";
@@ -61,6 +106,7 @@ export interface EditDocument {
   segments: Segment[];
   words: CaptionWord[];
   captions: CaptionStyle;
+  title?: EditorTitle;
   framing: Framing;
   effects: Effects;
   volume: number;
@@ -71,6 +117,8 @@ export interface ExportJob {
   status: "queued" | "rendering" | "completed" | "failed" | "cancelled";
   progress: number;
   error?: string;
+  /** Kortes Desktop: the file's name in the cuts' folder. */
+  saved?: string;
 }
 export interface EditorState {
   status: "unprepared" | "preparing" | "ready" | "failed";
@@ -84,6 +132,13 @@ export interface EditorState {
   waveform: number[];
   /** Gameplay framing found when the clip was prepared (gameplay tasks only). */
   gameplay?: GameplayFraming | null;
+  /** The clip's own camera path and split screen, when it has them. */
+  camera?: Camera | null;
+  split?: SplitBoxes | null;
+  captionLooks?: Record<string, CaptionLook>;
+  fonts?: Record<string, FontFacts>;
+  /** Words the "Contorno" title draws in its colour. */
+  powerWords?: string[];
   draft: { revision: number; document: EditDocument };
   original: EditDocument;
   jobs: ExportJob[];
@@ -145,18 +200,7 @@ export function gameplayTiles(
   width: number,
   height: number,
 ) {
-  const place = (tile: Rect, cut: Cut) => {
-    const scale = tile.width / cut.w;
-    return {
-      tile,
-      rect: {
-        x: tile.x - cut.x * scale,
-        y: tile.y - cut.y * scale,
-        width: sw * scale,
-        height: sh * scale,
-      },
-    };
-  };
+  const place = (tile: Rect, cut: Cut) => placeCut(tile, cut, sw, sh);
   if (frame.layout === "float") {
     const camWidth = Math.max(2, Math.round((width * FLOAT_CAM.w) / 2) * 2),
       camHeight = Math.max(2, Math.round((camWidth * 768) / 1080 / 2) * 2);
@@ -183,6 +227,56 @@ export function gameplayTiles(
     border: 0,
   };
 }
+/** Where the whole source frame is drawn so that `cut` fills `tile`. */
+function placeCut(tile: Rect, cut: Cut, sw: number, sh: number) {
+  const scale = tile.width / cut.w;
+  return {
+    tile,
+    rect: { x: tile.x - cut.x * scale, y: tile.y - cut.y * scale, width: sw * scale, height: sh * scale },
+  };
+}
+export const isSplit = (frame: Framing): frame is Framing & { split: SplitBoxes } =>
+  frame.layout === "split" && !!frame.split;
+/** The two people of a split screen, `zoom` closing in on each (backend split_geometry). */
+export function splitTiles(frame: Framing & { split: SplitBoxes }, sw: number, sh: number, width: number, height: number) {
+  const half = Math.floor(height / 4) * 2;
+  const tile = (box: WebcamBox, y: number, tall: number) =>
+    placeCut(
+      { x: 0, y, width, height: tall },
+      webcamCut(resizeWebcam(box, box.w / frame.zoom), sw, sh, width / tall),
+      sw,
+      sh,
+    );
+  return { top: tile(frame.split.top, 0, half), bottom: tile(frame.split.bottom, half, height - half) };
+}
+export const followsCamera = (frame: Framing, camera?: Camera | null): camera is Camera =>
+  !!frame.follow && (frame.layout ?? "single") === "single" && frame.fit === "cover" && !!camera?.pieces.length;
+/** Where the camera points at one second of the source (share of the width). */
+export function cameraCentre(camera: Camera, time: number) {
+  const [start, end, from, to] = camera.pieces.find((piece) => time < piece[1]) ?? camera.pieces[camera.pieces.length - 1];
+  return from + (to - from) * clamp((time - start) / Math.max(1e-6, end - start), 0, 1);
+}
+/** The clip's camera path at a source second, zoomed by the user (backend camera_filter). */
+export function cameraRect(frame: Framing, camera: Camera, sw: number, sh: number, width: number, height: number, time: number): Rect {
+  const scale = Math.max(width / sw, height / sh) * frame.zoom,
+    w = Math.min(sw, width / scale),
+    h = Math.min(sh, height / scale);
+  const x = clamp(cameraCentre(camera, time) * sw - w / 2, 0, sw - w),
+    y = (sh - h) * frame.y;
+  const push = 1 + camera.push * (camera.duration > 0 ? clamp(time / camera.duration, 0, 1) : 0);
+  return {
+    x: -x * scale * push + (width - width * push) / 2,
+    y: -y * scale * push + (height - height * push) * 0.35,
+    width: sw * scale * push,
+    height: sh * scale * push,
+  };
+}
+/** `x` that keeps the picture where the camera is now, for when the person takes over. */
+export function heldX(frame: Framing, camera: Camera, sw: number, sh: number, width: number, height: number, time: number) {
+  const shown = Math.min(sw, width / (Math.max(width / sw, height / sh) * frame.zoom));
+  if (sw - shown < 1) return 0.5;
+  return clamp((cameraCentre(camera, time) * sw - shown / 2) / (sw - shown), 0, 1);
+}
 /** Scale the webcam box around its centre, keeping it inside the frame. */
 export function resizeWebcam(box: WebcamBox, w: number): WebcamBox {
   const width = clamp(w, 0.04, 1),
@@ -195,7 +289,7 @@ export function resizeWebcam(box: WebcamBox, w: number): WebcamBox {
   };
 }
 export function outputSize(doc: EditDocument, width: number, height: number) {
-  if (doc.framing.aspect === "vertical" || isGameplay(doc.framing))
+  if (doc.framing.aspect === "vertical" || isGameplay(doc.framing) || isSplit(doc.framing))
     return { width: 1080, height: 1920 };
   if (doc.framing.aspect === "square") return { width: 1080, height: 1080 };
   const scale = Math.min(1, 1920 / Math.max(width, height));
@@ -257,6 +351,47 @@ export function captionGroups(words: CaptionWord[], count: number) {
   }
   if (group.length) groups.push(group);
   return groups;
+}
+/** Words with sane timings (backend captions.clean_caption_words). */
+export function cleanWords(words: CaptionWord[]): CaptionWord[] {
+  const usable = words
+    .map((word) => ({ ...word, text: word.text.trim() }))
+    .filter((word) => word.text)
+    .sort((a, b) => a.start - b.start);
+  usable.forEach((word, i) => {
+    if (i) word.start = Math.max(word.start, usable[i - 1].start + 0.01);
+    word.end = Math.max(word.end, word.start + 0.05);
+    if (i + 1 < usable.length) word.end = Math.min(word.end, Math.max(usable[i + 1].start, word.start + 0.05));
+  });
+  return usable;
+}
+/** Caption lines of the clip's own look (backend captions.caption_chunks), with when each one leaves. */
+export function captionLines(words: CaptionWord[], maxWords: number, maxChars: number) {
+  const lines: { words: CaptionWord[]; start: number; end: number }[] = [];
+  let line: CaptionWord[] = [],
+    length = 0;
+  const close = () => {
+    if (line.length) lines.push({ words: line, start: line[0].start, end: line[line.length - 1].end });
+    line = [];
+    length = 0;
+  };
+  for (const word of words) {
+    const last = line[line.length - 1];
+    if (
+      last &&
+      (line.length >= maxWords || length + 1 + word.text.length > maxChars || word.start - last.end > 0.6 || /[.!?…]$/.test(last.text))
+    )
+      close();
+    length += word.text.length + (line.length ? 1 : 0);
+    line.push(word);
+  }
+  close();
+  // A line stays a moment after its last word, but never over the next one.
+  lines.forEach((item, i) => {
+    const held = item.end + 0.3;
+    item.end = Math.max(item.end, i + 1 < lines.length ? Math.min(held, lines[i + 1].start) : held);
+  });
+  return lines;
 }
 export function outputTime(
   doc: EditDocument,

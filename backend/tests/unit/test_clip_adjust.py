@@ -69,3 +69,59 @@ async def test_an_impossible_request_changes_nothing(service, monkeypatch):
         await service.adjust_clip_with_text("task-1", "clip-1", "deixa com 4 segundos")
     service.video_service.create_single_clip.assert_not_awaited()
     service.clip_repo.update_clip.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_typed_title_keeps_the_cuts_and_asks_no_ai(service, monkeypatch):
+    asked = AsyncMock()
+    monkeypatch.setattr("src.ai.adjust_clip", asked)
+    service._load_task_source_settings.return_value = {"output_format": "vertical", "title_overlay": False}
+
+    await service.change_clip_title("task-1", "clip-1", "  Ele não   esperava: 100% real! ")
+
+    asked.assert_not_awaited()
+    call = service.video_service.create_single_clip.await_args
+    assert call.args[1]["keep_ranges"] == [(600.0, 640.0)]
+    assert call.args[1]["hook_title"] == "Ele não esperava: 100% real!"
+    assert call.kwargs["title_overlay"] is True
+    service.clip_repo.update_clip_hook_title.assert_awaited_once_with(None, "clip-1", "Ele não esperava: 100% real!")
+
+
+@pytest.mark.asyncio
+async def test_an_empty_title_takes_it_off_and_a_long_one_is_refused(service):
+    await service.change_clip_title("task-1", "clip-1", "  ")
+    assert service.video_service.create_single_clip.await_args.args[1]["hook_title"] is None
+    service.clip_repo.update_clip_hook_title.assert_awaited_once_with(None, "clip-1", None)
+    with pytest.raises(ValueError, match="64"):
+        await service.change_clip_title("task-1", "clip-1", "a" * 65)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_title_or_a_joined_clip_changes_nothing(service):
+    service.video_service.create_single_clip.return_value = None
+    with pytest.raises(ValueError, match="montar"):
+        await service.change_clip_title("task-1", "clip-1", "Novo")
+    service.clip_repo.get_clip_by_id.return_value["filename"] = "combined_x.mp4"
+    with pytest.raises(ValueError, match="juntado"):
+        await service.change_clip_title("task-1", "clip-1", "Novo")
+    service.clip_repo.update_clip.assert_not_awaited()
+
+
+def test_the_editor_draft_goes_with_the_new_version(tmp_path):
+    from src.editor_document import editor_dir
+    from src.services.editor_service import carry_editor, read_state
+
+    old = editor_dir(str(tmp_path), "t", "c", "old.mp4")
+    old.mkdir(parents=True)
+    assert carry_editor(str(tmp_path), "t", "c", "old.mp4", "new.mp4") is False
+    (old / "clean.mp4").write_bytes(b"video")
+    (old / "thumbnails.jpg").write_bytes(b"img")
+    (old / "original.json").write_text('{"a": 1}')
+    (old / "draft.json").write_text('{"revision": 4, "document": {"a": 2}}')
+    (old / "asset.json").write_text('{"status": "ready"}')
+    assert carry_editor(str(tmp_path), "t", "c", "old.mp4", "new.mp4") is True
+    new = editor_dir(str(tmp_path), "t", "c", "new.mp4")
+    assert json.loads((new / "draft.json").read_text())["revision"] == 4
+    assert (new / "clean.mp4").read_bytes() == b"video"
+    # Opening it reads again how the new version looks (title, captions, camera).
+    assert read_state(new) == {"status": "unprepared"}

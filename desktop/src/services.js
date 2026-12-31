@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const http = require("node:http");
+const { LogFile, turnFullLog } = require("./log-file");
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -135,6 +136,15 @@ const BOOT_MODULES = 3400;
 // Where the opening's bar is when each part starts, from times measured on a PC: the backend is most of the wait.
 const AT = { database: 3, queue: 12, backend: 15, answer: 86, frontend: 89, done: 100 };
 
+// A part that stops is started again after these waits; one that keeps stopping (more times than
+// this within RESTART_WINDOW_MS) is given up on, and the person is asked to reopen.
+const RESTART_WAITS_MS = [1000, 3000, 8000, 20000, 30000];
+const RESTART_WINDOW_MS = 10 * 60 * 1000;
+// They keep their work in Redis: when it stops they start over with it.
+const QUEUE_USERS = ["backend", "worker", "live-worker"];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 class Services {
   /**
    * @param {object} layout  paths from paths.js
@@ -148,35 +158,92 @@ class Services {
     this.status = status;
     this.children = [];
     this.stopping = false;
+    this.logs = {};
   }
 
   logStream(name) {
     fs.mkdirSync(this.layout.logsDir, { recursive: true });
-    return fs.createWriteStream(path.join(this.layout.logsDir, `${name}.log`), { flags: "a" });
+    return (this.logs[name] ??= new LogFile(path.join(this.layout.logsDir, `${name}.log`)));
   }
 
-  spawnService(name, file, args, { env, cwd } = {}) {
+  /** Starts a part of the app and keeps it running (see revive). */
+  spawnService(name, file, args, { env, cwd } = {}, reason = "") {
     const out = this.logStream(name);
     const child = spawn(file, args, {
       cwd,
-      env: { ...process.env, ...env },
+      // Said once at its start, so the site hears of it (backend desktop.report_restart).
+      env: { ...process.env, ...env, ...(reason ? { KORTES_RESTARTED: reason } : {}) },
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    child.stdout.pipe(out);
-    child.stderr.pipe(out);
-    child.on("exit", (code) => {
-      this.log(`${name} saiu (código ${code})`);
-      if (!this.stopping && this.onCrash) this.onCrash(name, code);
+    let tail = "";
+    child.stdout.on("data", (data) => out.write(data));
+    child.stderr.on("data", (data) => {
+      out.write(data);
+      tail = (tail + data).slice(-600);
     });
-    this.children.push({ name, child });
+    let gone = false;
+    const over = (code) => {
+      if (gone) return;
+      gone = true;
+      this.log(`${name} saiu (código ${code})`);
+      if (!this.stopping) void this.revive(entry, code, tail);
+    };
+    child.on("exit", over);
+    child.on("error", (error) => over(error.message)); // could not even start
+    let entry = this.children.find((item) => item.name === name);
+    if (!entry) this.children.push((entry = { name, falls: [] }));
+    entry.child = child;
+    entry.again = (why) => this.spawnService(name, file, args, { env, cwd }, why);
     return child;
+  }
+
+  /** A part stopped by itself: start it again, or give up when it keeps stopping. */
+  async revive(entry, code, tail = "") {
+    const now = Date.now();
+    // Taken down on purpose, together with Redis: not a fault of its own.
+    const asked = entry.asked;
+    entry.asked = "";
+    if (!asked) {
+      entry.falls = [...entry.falls.filter((at) => now - at < RESTART_WINDOW_MS), now];
+      if (entry.falls.length > RESTART_WAITS_MS.length) {
+        this.onCrash?.(entry.name, code);
+        return;
+      }
+      await this.endOrphans(entry.child.pid);
+    }
+    await sleep(asked ? RESTART_WAITS_MS[0] : RESTART_WAITS_MS[entry.falls.length - 1]);
+    if (this.stopping) return;
+    this.log(`religando ${entry.name}`);
+    const why = asked || `${entry.name} parou (código ${code}): ${tail}`;
+    entry.again(why.replace(/[\r\n\0]+/g, " ").slice(0, 700));
+    if (entry.name !== "redis") return;
+    await waitFor(() => portOpen(this.ports.redis), { timeoutMs: 20000, label: "Redis" }).catch(() => {});
+    if (this.stopping) return;
+    // The queue was only in its memory: the backend puts the unfinished videos back when it starts.
+    for (const other of this.children.filter((item) => QUEUE_USERS.includes(item.name))) {
+      if (other.child.exitCode !== null) continue;
+      other.asked = `Redis parou (código ${code}): ${tail}`;
+      await run("taskkill", ["/pid", String(other.child.pid), "/T", "/F"]).catch(() => (other.asked = ""));
+    }
+  }
+
+  /** What a part left running when it stopped (ffmpeg goes on alone on Windows, writing the same files). */
+  async endOrphans(pid) {
+    if (!pid || process.platform !== "win32") return;
+    const find = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND (Name='ffmpeg.exe' OR Name='ffprobe.exe')"`;
+    await run("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-Command", `${find} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
+    ]).catch((error) => this.log(`Restos de uma parte parada não fecharam: ${error.message}`));
   }
 
   async start() {
     const { layout } = this;
     for (const dir of [layout.dataDir, layout.mediaDir, layout.modelsDir, layout.logsDir]) {
       fs.mkdirSync(dir, { recursive: true });
+    }
+    for (const file of ["kortes.log", "postgres.log", "backend/backend.log", "backend/backend-error.log"]) {
+      turnFullLog(path.join(layout.logsDir, file));
     }
     const secrets = loadSecrets(layout.dataDir);
     this.ports = {
@@ -335,6 +402,9 @@ class Services {
       WHISPER_ENGINE: "faster",
       WHISPER_MODEL_SIZE: process.env.KORTES_WHISPER_MODEL || "small",
       PYTHONUNBUFFERED: "1",
+      // Without it Python reads and writes in the PC's own encoding: an "Á" in the user's name or in a video's
+      // title kept the editor from opening, and an emoji in a caption failed the export.
+      PYTHONUTF8: "1",
       PYTHONIOENCODING: "utf-8",
       // ffmpeg for the media work; deno for yt-dlp's YouTube JavaScript challenge.
       PATH: [layout.ffmpegDir, layout.denoDir, process.env.PATH].filter(Boolean).join(path.delimiter),

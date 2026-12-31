@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Copy, Download, ImageIcon, Loader2, RefreshCw, Sparkles, Wand2 } from "lucide-react";
+import { Copy, Download, ImageIcon, Loader2, RefreshCw, Sparkles, Type, Wand2 } from "lucide-react";
 import { KortesLoader } from "@/components/kortes-loader";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -35,6 +35,7 @@ interface ExtraClip {
   filename: string;
   duration: number;
   clip_order: number;
+  hook_title?: string | null;
 }
 
 const COVER_MAX_TEXT = 60;
@@ -367,6 +368,108 @@ export function ClipPostTextsButton({ taskId, clip }: { taskId: string; clip: Ex
               </div>
             </div>
           ) : null}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/** Same limit as the server (clip_service.CLIP_TITLE_MAX_CHARS). */
+const CLIP_TITLE_MAX = 64;
+
+/** Type the title drawn on a ready clip; the server renders the same cuts again with it. */
+export function ClipTitleButton({
+  taskId,
+  clip,
+  onChanged,
+}: {
+  taskId: string;
+  clip: ExtraClip;
+  onChanged: () => void | Promise<unknown>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Clips joined in the editor have no version without title to start from.
+  if (clip.filename.startsWith("combined_")) return null;
+
+  const show = () => {
+    setTitle(clip.hook_title ?? "");
+    setError(null);
+    setOpen(true);
+  };
+
+  const submit = async () => {
+    if (loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/tasks/${taskId}/clips/${clip.id}/title`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: title.trim() }),
+      });
+      if (!response.ok) throw new Error(await readError(response, "Não foi possível trocar o título."));
+      await onChanged();
+      toast.success(title.trim() ? "Título trocado." : "Título removido.");
+      setOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível trocar o título.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={show}>
+        <Type className="size-4" />
+        Editar título
+      </Button>
+      <Dialog open={open} onOpenChange={(next) => !loading && setOpen(next)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Título do clipe {clip.clip_order}</DialogTitle>
+            <DialogDescription>
+              É o texto que aparece em cima do vídeo. Deixe vazio para tirar o título.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submit();
+            }}
+          >
+            <div className="space-y-1.5">
+              <Input
+                value={title}
+                maxLength={CLIP_TITLE_MAX}
+                autoFocus
+                disabled={loading}
+                placeholder="Ex.: Ele não esperava por isso"
+                onChange={(event) => setTitle(event.target.value)}
+                aria-label="Título do corte"
+              />
+              <p className="text-right text-xs tabular-nums text-muted-foreground">
+                {title.length}/{CLIP_TITLE_MAX}
+              </p>
+            </div>
+            {error && <p className="text-sm text-destructive">{error}</p>}
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">
+                {loading
+                  ? "Refazendo o vídeo com o novo título. Pode levar 1 a 2 minutos."
+                  : "O vídeo é refeito com os mesmos cortes e o novo título."}
+              </p>
+              <Button type="submit" disabled={loading}>
+                {loading && <Loader2 className="size-4 animate-spin" />}
+                {loading ? "Refazendo…" : "Salvar"}
+              </Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
     </>

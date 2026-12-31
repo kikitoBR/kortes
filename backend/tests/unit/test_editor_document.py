@@ -167,3 +167,55 @@ def test_cancelled_render_does_not_publish_output(tmp_path):
     (tmp_path / f"cancel-{job_id}").touch()
     with pytest.raises(InterruptedError):
         run_render(["sleep", "10"], tmp_path, job_id, 1)
+
+
+def test_a_file_in_use_is_tried_again(tmp_path, monkeypatch):
+    """Windows: the page has the status open right when the worker replaces it."""
+    import os
+
+    from src import editor_document
+
+    real, refused = os.replace, []
+
+    def replace(source, target):
+        if len(refused) < 3:
+            refused.append(target)
+            raise PermissionError(13, "Acesso negado")
+        real(source, target)
+
+    monkeypatch.setattr(editor_document.os, "replace", replace)
+    path = tmp_path / "job.json"
+    editor_document.atomic_json(path, {"progress": 7})
+    assert editor_document.read_json(path) == {"progress": 7} and len(refused) == 3
+    assert [p.name for p in tmp_path.iterdir()] == ["job.json"]
+
+
+def test_a_status_that_cannot_be_written_does_not_stop_the_export(tmp_path, monkeypatch):
+    import sys
+
+    from src import editor_document
+
+    def refuse(path, value):
+        raise PermissionError(13, "Acesso negado")
+
+    monkeypatch.setattr(editor_document, "atomic_json", refuse)
+    script = "import sys,time; time.sleep(0.4); open(sys.argv[-1],'w').write('ok')"
+    monkeypatch.setattr(
+        editor_document.subprocess, "Popen",
+        lambda command, real=editor_document.subprocess.Popen, **kw: real(
+            [sys.executable, "-c", script, str(tmp_path / "done")], **kw
+        ),
+    )
+    editor_document.run_render(["ffmpeg"], tmp_path, "a" * 32, 1.0)
+    assert (tmp_path / "done").read_text() == "ok"
+
+
+def test_captions_with_emoji_are_written_in_utf8(tmp_path):
+    from src.editor_document import EditDocument, write_ass
+
+    document = EditDocument.model_validate({
+        "segments": [{"id": "s", "start": 0, "end": 2}],
+        "words": [{"id": "w", "text": "fogo🔥ação", "start": 0, "end": 1}],
+    })
+    write_ass(tmp_path / "c.ass", document, 1080, 1920)
+    assert "🔥" in (tmp_path / "c.ass").read_text(encoding="utf-8")

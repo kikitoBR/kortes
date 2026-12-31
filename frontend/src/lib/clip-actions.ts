@@ -25,6 +25,12 @@ export async function requestAction(url: string, method: string, body?: unknown)
   return response;
 }
 
+/** The downloaded file's name: the cut's place and title, as in the cuts' folder. */
+export function clipFileName(clip: { clip_order: number; hook_title?: string | null }, suffix = "") {
+  const title = (clip.hook_title ?? "").replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 70).replace(/[. ]+$/, "");
+  return `${String(clip.clip_order).padStart(2, "0")} - ${title || `Corte ${clip.clip_order}`}${suffix}.mp4`;
+}
+
 export function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

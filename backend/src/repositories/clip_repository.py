@@ -152,7 +152,7 @@ class ClipRepository:
                         SELECT id, filename, file_path, start_time, end_time, duration,
                                text, relevance_score, reasoning, clip_order, created_at,
                                virality_score, hook_score, engagement_score, value_score, shareability_score, hook_type,
-                               hook_title, edited
+                               hook_title, edited, title_shown
                         FROM generated_clips
                         WHERE task_id = :task_id
                         ORDER BY clip_order ASC
@@ -197,6 +197,7 @@ class ClipRepository:
                     "hook_type": getattr(row, "hook_type", None),
                     "hook_title": getattr(row, "hook_title", None),
                     "edited": bool(getattr(row, "edited", False)),
+                    "title_shown": getattr(row, "title_shown", None),
                 }
             )
 
@@ -261,7 +262,7 @@ class ClipRepository:
                         SELECT id, task_id, filename, file_path, start_time, end_time, duration,
                                text, relevance_score, reasoning, clip_order,
                                virality_score, hook_score, engagement_score, value_score, shareability_score, hook_type,
-                               hook_title, created_at
+                               hook_title, title_shown, created_at
                         FROM generated_clips
                         WHERE id = :clip_id
                         """
@@ -305,6 +306,7 @@ class ClipRepository:
             "shareability_score": getattr(row, "shareability_score", 0) or 0,
             "hook_type": getattr(row, "hook_type", None),
             "hook_title": getattr(row, "hook_title", None),
+            "title_shown": getattr(row, "title_shown", None),
             "created_at": row.created_at.isoformat(),
             "video_url": f"/tasks/{row.task_id}/clips/{row.id}/file",
         }
@@ -361,13 +363,14 @@ class ClipRepository:
     async def update_clip_hook_title(
         db: AsyncSession, clip_id: str, hook_title: Optional[str]
     ) -> None:
-        """Set the on-screen title stored with a clip."""
+        """Set the on-screen title the person asked for. It is drawn (or, empty, left out) from
+        here on, whatever the video's "Título no início" says."""
         await db.execute(
             sa_text(
-                "UPDATE generated_clips SET hook_title = :hook_title, updated_at = NOW() "
+                "UPDATE generated_clips SET hook_title = :hook_title, title_shown = :shown, updated_at = NOW() "
                 "WHERE id = :clip_id"
             ),
-            {"clip_id": clip_id, "hook_title": hook_title},
+            {"clip_id": clip_id, "hook_title": hook_title, "shown": bool(hook_title)},
         )
         await commit_unless_editing(db)
 

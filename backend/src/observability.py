@@ -51,10 +51,6 @@ class JsonLogFormatter(logging.Formatter):
 
 
 def configure_logging() -> None:
-    # LOG_DIR: Kortes Desktop keeps logs in its data folder, not in the program's.
-    logs_dir = Path(os.getenv("LOG_DIR") or "logs")
-    logs_dir.mkdir(parents=True, exist_ok=True)
-
     log_level_name = os.getenv("LOG_LEVEL", "INFO").upper()
     log_level = getattr(logging, log_level_name, logging.INFO)
 
@@ -70,6 +66,17 @@ def configure_logging() -> None:
     stream_handler.setFormatter(formatter)
     stream_handler.addFilter(trace_filter)
 
+    root_logger.addHandler(stream_handler)
+    for logger_name in ("httpx", "httpcore"):
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
+    if os.getenv("KORTES_EDITION") == "desktop":
+        # The app keeps what each part prints, in a log of its own that does not grow forever
+        # (desktop/src/log-file.js); three parts writing one more file here only repeated it.
+        return
+
+    logs_dir = Path(os.getenv("LOG_DIR") or "logs")
+    logs_dir.mkdir(parents=True, exist_ok=True)
+
     app_file_handler = logging.FileHandler(logs_dir / "backend.log")
     app_file_handler.setLevel(log_level)
     app_file_handler.setFormatter(formatter)
@@ -80,9 +87,5 @@ def configure_logging() -> None:
     error_file_handler.setFormatter(formatter)
     error_file_handler.addFilter(trace_filter)
 
-    root_logger.addHandler(stream_handler)
     root_logger.addHandler(app_file_handler)
     root_logger.addHandler(error_file_handler)
-
-    for logger_name in ("httpx", "httpcore"):
-        logging.getLogger(logger_name).setLevel(logging.WARNING)

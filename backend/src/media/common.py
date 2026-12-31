@@ -48,6 +48,7 @@ from ..clip_cleanup import DEFAULT_FILTERED_WORDS, clip_cleanup_enabled
 
 from ..clip_source_map import (
     normalize_source_ranges,
+    save_clip_framing,
     save_clip_source_ranges,
     source_range_bounds,
 )

@@ -14,6 +14,7 @@ export async function exportDraft(
   preset: string,
   signal: AbortSignal,
   progress: (value: number) => void,
+  filename: string,
 ) {
   const m = await import("mediabunny");
   const size = outputSize(doc, asset.width, asset.height);
@@ -86,9 +87,10 @@ export async function exportDraft(
             drawEditorFrame(
               ctx,
               doc,
+              asset,
               sample.displayWidth,
               sample.displayHeight,
-              at,
+              { at, source: start },
               (rect) =>
                 sample.draw(ctx, rect.x, rect.y, rect.width, rect.height),
             );
@@ -168,7 +170,7 @@ export async function exportDraft(
     signal.throwIfAborted();
     downloadBlob(
       new Blob([output.target.buffer], { type: "video/mp4" }),
-      `supoclip-${preset}.mp4`,
+      filename,
     );
     progress(100);
   } finally {

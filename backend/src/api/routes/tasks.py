@@ -37,6 +37,7 @@ from ...media.title_styles import normalize_title_style
 from ...workers.job_queue import JobQueue
 from ...workers.progress import ProgressTracker
 from ...config import get_config
+from ...desktop import clip_file_name
 from ...youtube_utils import (
     async_get_youtube_video_info,
     youtube_blocked_by_bot_check,
@@ -829,7 +830,7 @@ async def get_shared_clip_file(
 
     if is_s3(clip["file_path"]):
         await db.close()
-        url = await run_in_thread(MediaStorage().signed_url, clip["file_path"], clip["filename"], attachment=download)
+        url = await run_in_thread(MediaStorage().signed_url, clip["file_path"], clip_file_name(clip), attachment=download)
         return RedirectResponse(url, status_code=307, headers={"Cache-Control": "private, no-store"})
     clip_path = Path(clip["file_path"])
     if not clip_path.exists():
@@ -838,7 +839,7 @@ async def get_shared_clip_file(
     return FileResponse(
         path=str(clip_path),
         media_type="video/mp4",
-        filename=clip["filename"],
+        filename=clip_file_name(clip),
         content_disposition_type="attachment" if download else "inline",
         headers={"Cache-Control": "private, no-store"},
     )
@@ -1207,7 +1208,7 @@ async def get_clip_file(
 
         if is_s3(clip["file_path"]):
             await db.close()
-            url = await run_in_thread(MediaStorage().signed_url, clip["file_path"], clip["filename"], attachment=download)
+            url = await run_in_thread(MediaStorage().signed_url, clip["file_path"], clip_file_name(clip), attachment=download)
             return RedirectResponse(url, status_code=307, headers={"Cache-Control": "private, no-store"})
         clip_path = Path(clip["file_path"])
         if not clip_path.exists():
@@ -1224,7 +1225,7 @@ async def get_clip_file(
         return FileResponse(
             path=str(clip_path),
             media_type="video/mp4",
-            filename=clip["filename"],
+            filename=clip_file_name(clip),
             content_disposition_type="attachment" if download else "inline",
             headers={"Cache-Control": "private, no-store"},
         )
@@ -1388,6 +1389,30 @@ async def adjust_clip_with_text(
         logger.error(f"Error adjusting clip: {e}")
         raise HTTPException(
             status_code=500, detail="Não foi possível ajustar o clipe. Tente de novo."
+        )
+
+
+@router.patch("/{task_id}/clips/{clip_id}/title")
+async def change_clip_title(
+    task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """Put the title the person typed on a ready clip and render it again."""
+    try:
+        payload = await _read_json_object(request)
+        title = payload.get("title")
+        if not isinstance(title, str):
+            raise ValueError("Escreva o título do corte")
+        task_service = TaskService(db)
+        await _require_task_owner(request, task_service, db, task_id)
+        return {"clip": await task_service.change_clip_title(task_id, clip_id, title)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error changing clip title: {e}")
+        raise HTTPException(
+            status_code=500, detail="Não foi possível trocar o título. Tente de novo."
         )
 
 
@@ -1563,7 +1588,7 @@ async def export_clip(
             preset_name,
         )
 
-        download_name = f"{Path(clip['filename']).stem}_{preset_name}.mp4"
+        download_name = clip_file_name(clip, f" ({preset_name})")
         return FileResponse(
             path=str(output_path), media_type="video/mp4", filename=download_name,
             background=BackgroundTask(output_path.unlink, missing_ok=True),
@@ -1653,7 +1678,7 @@ async def get_clip_cover(
     return FileResponse(
         path=str(output_path),
         media_type="image/jpeg",
-        filename=f"{Path(clip['filename']).stem}_capa.jpg",
+        filename=clip_file_name(clip, " (capa)", ".jpg"),
         headers={"Cache-Control": "no-store"},
         background=BackgroundTask(output_path.unlink, missing_ok=True),
     )

@@ -5,7 +5,7 @@ import { requireUnderLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
-const CODES = ["unreachable", "slow", "app"];
+const CODES = ["unreachable", "slow", "app", "editor", "restart"];
 
 /** The app went on by itself for a reason the site did not see (Painel → Problemas). */
 export async function POST(request: Request) {

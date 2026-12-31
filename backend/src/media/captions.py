@@ -1,6 +1,7 @@
 """Captions helpers for the video pipeline."""
 
 from itertools import combinations
+import unicodedata
 from typing import Any
 from typing import Dict
 from ..font_registry import FONTS_DIR
@@ -225,6 +226,19 @@ class CaptionFontCoverage:
         # changes how the fallback letters look.
         return text.upper() if self.caps_only else text
 
+    def plain(self, text: str) -> str:
+        """``text`` with only letters this font has (an accented one it lacks becomes its base letter)."""
+        if not self.glyphs or not self.fallback_name:
+            return text
+
+        def own(char: str) -> str:
+            if ord(char) <= 127 or ord(char) in self.glyphs or char.isspace():
+                return char
+            base = unicodedata.normalize("NFKD", char)[0]
+            return base if ord(base) <= 127 else "O"
+
+        return "".join(own(char) for char in text)
+
     def render(self, escaped: str, size: Optional[float] = None) -> str:
         """Wrap runs of letters the font lacks in a fallback-font override.
 
@@ -404,6 +418,14 @@ def build_hook_title_ass(
             f"\\an5\\pos({video_width // 2},{round(y)})\\c{text_color}\\3c{band_color}{band_alpha}"
             f"\\fad({160 + delay},240){pop}"
         )
+        if boxed and coverage and coverage.plain(line) != line:
+            # A letter from the fallback font has a band of its own height, a bump on the line's:
+            # the band is drawn by the same words without accents, unseen, and the text goes over it.
+            events.append(
+                f"Dialogue: 1,{ass_timestamp(start)},{ass_timestamp(end)},{style_name},,0,0,0,,"
+                f"{{{tags}\\1a&HFF&}}{escape_ass_text(coverage.plain(line))}"
+            )
+            style_name, tags = "Hook", f"{tags}\\bord0\\shad0"
         events.append(
             f"Dialogue: 1,{ass_timestamp(start)},{ass_timestamp(end)},{style_name},,0,0,0,,"
             f"{{{tags}}}{' '.join(spans)}"
@@ -488,6 +510,9 @@ def build_assemblyai_ass_subtitles(
     highlight_words: Optional[List[str]] = None,
     title_style: Optional[Dict[str, Any]] = None,
     output_format: Optional[str] = None,
+    font_px: Optional[int] = None,
+    template_changes: Optional[Dict[str, Any]] = None,
+    marked_words: bool = False,
 ) -> bool:
     """Generate animated word-synced ASS subtitles from cached AssemblyAI words.
 
@@ -497,10 +522,14 @@ def build_assemblyai_ass_subtitles(
     When ``hook_title`` is set, an AI-written headline is burned into the top
     safe area while the hook plays out (it renders even when word-synced
     captions are unavailable or disabled via ``include_captions``).
-    """
-    transcript_data = load_cached_transcript_data(video_path)
 
-    template = get_template(caption_template)
+    The editor exports through here too: ``font_px`` is the size already in output
+    pixels, ``template_changes`` what the person changed in the look, and with
+    ``marked_words`` only the words carrying ``highlight`` are emphasised.
+    """
+    transcript_data = None if marked_words else load_cached_transcript_data(video_path)
+
+    template = {**get_template(caption_template), **(template_changes or {})}
     effective_font_family = font_family or template["font_family"]
     effective_font_size = int(font_size) if font_size else int(template["font_size"])
     effective_font_color = font_color or template["font_color"]
@@ -526,7 +555,7 @@ def build_assemblyai_ass_subtitles(
     # --- styling knobs (new template fields, all optional) ---
     uppercase = bool(template.get("uppercase"))
     # Only inject emojis when the runtime can actually render them in colour.
-    enable_emoji = bool(template.get("emoji", True)) and emoji_rendering_supported()
+    enable_emoji = not marked_words and bool(template.get("emoji", True)) and emoji_rendering_supported()
     word_pop = bool(template.get("word_pop", True))
     word_box = bool(template.get("word_box"))
     glow = bool(template.get("glow"))
@@ -545,7 +574,7 @@ def build_assemblyai_ass_subtitles(
         template.get("word_box_color") or template.get("highlight_color"), "#00BF49"
     )
 
-    font_px = get_scaled_font_size(effective_font_size, video_width)
+    font_px = font_px or get_scaled_font_size(effective_font_size, video_width)
     base_stroke = int(template.get("stroke_width", 3) or 0)
     # Scale the outline with the font so big captions keep a chunky, readable edge.
     outline_px = (
@@ -600,8 +629,9 @@ def build_assemblyai_ass_subtitles(
         relevant_words,
         caption_cues,
         enable_emoji=enable_emoji,
-        enable_emphasis=enable_emphasis,
+        enable_emphasis=enable_emphasis and not marked_words,
     )
+    emphasis_idx.update(index for index, word in enumerate(relevant_words) if word.get("highlight"))
     requested_highlights = {
         normalize_token(word)
         for word in (highlight_words or [])

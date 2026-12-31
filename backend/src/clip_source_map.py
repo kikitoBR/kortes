@@ -71,7 +71,27 @@ def save_clip_source_ranges(
             for start, end in normalized
         ],
     }
+    framing = load_clip_framing(clip_path)
+    if framing:
+        payload["framing"] = framing  # written by the render, just before
     path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def save_clip_framing(clip_path: Path, framing: dict) -> None:
+    """Keep how the render framed this clip (the crop over time, or the split screen's boxes),
+    so the editor opens framed the same without looking for faces again."""
+    path = clip_source_map_path(clip_path)
+    payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": SOURCE_MAP_VERSION}
+    payload["framing"] = framing
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def load_clip_framing(clip_path: Path) -> dict | None:
+    try:
+        framing = json.loads(clip_source_map_path(clip_path).read_text(encoding="utf-8")).get("framing")
+        return framing if isinstance(framing, dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def load_clip_source_ranges(clip_path: Path) -> List[SourceRange] | None:

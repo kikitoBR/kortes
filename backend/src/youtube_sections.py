@@ -40,6 +40,7 @@ from .youtube_utils import (
     _note_bot_check,
     apply_ytdlp_network_options,
     get_youtube_video_id,
+    youtube_blocked_by_bot_check,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ PIECE_REFUSALS = (2, 4, 8, 15, 30, 30)
 # Holes a whole live's sound may have (YouTube loses a piece now and then).
 MAX_LOST_PIECES = 0.01
 SECTION_PADDING_SECONDS = 2.0
+LINK_RETRY_SECONDS = 3.0
 
 
 class SectionDownloadError(RuntimeError):
@@ -536,21 +538,26 @@ def download_youtube_section(
     # first fragment included).
     output = directory / f"{video_id}-{uuid.uuid4().hex[:12]}.mkv"
     work = directory / f".work-{output.stem}"
-    try:
-        info = youtube_format_info(url, section_format_selector())
-    except Exception as exc:
-        logger.warning("Section download: no format info for %s: %s", video_id, exc)
-        return None
-    duration = float(info["duration"]) if info.get("duration") else None
-    attempts = (
-        ("index", lambda: _fast_download(info, window, work, output)),
-        ("exact cut", lambda: _exact_cut(info, window, output)),
-    )
-    for name, run in attempts:
+    info: Dict[str, Any] = {}
+    # YouTube now and then refuses a link it has just given (403), and takes a new one a moment
+    # later: that comes long before giving up on the part and downloading the whole video.
+    for name in ("index", "index, new links", "index, new links again", "exact cut"):
+        if name != "index":
+            time.sleep(LINK_RETRY_SECONDS)
+        try:
+            info = youtube_format_info(url, section_format_selector())
+        except Exception as exc:
+            logger.warning("Section download: no format info for %s: %s", video_id, exc)
+            if not info or youtube_blocked_by_bot_check(url):
+                return None
+        duration = float(info["duration"]) if info.get("duration") else None
         work.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
         try:
-            offset = run()
+            if name == "exact cut":
+                offset = _exact_cut(info, window, output)
+            else:
+                offset = _fast_download(info, window, work, output)
             logger.info(
                 "Downloaded %s %.0f-%.0fs (%s) in %.1fs",
                 video_id, window[0], window[1], name, time.monotonic() - started,

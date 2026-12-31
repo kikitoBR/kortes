@@ -6,7 +6,7 @@ import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { useTaskProgress } from "@/hooks/use-task-progress";
 import { StatusBadge, ACTIVE_TASK_STATUSES, isTaskSettled } from "@/components/app/status-badge";
-import { getClipUrl, requestAction, downloadBlob, EXPORT_PRESETS } from "@/lib/clip-actions";
+import { clipFileName, getClipUrl, requestAction, downloadBlob, EXPORT_PRESETS } from "@/lib/clip-actions";
 import { trackClipExport } from "@/lib/clip-export-tracking";
 import { useParams, useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -65,7 +65,7 @@ import { timeAgo } from "@/lib/generations";
 import { cn } from "@/lib/utils";
 import { FontSelectOption, type FontOption } from "@/components/font-select-option";
 import { ClipPostList, ClipPublishButton, useSocialPostToasts } from "@/components/clip-publisher";
-import { ClipAdjustButton, ClipCoverButton, ClipPostTextsButton } from "@/components/clip-extras";
+import { ClipAdjustButton, ClipCoverButton, ClipPostTextsButton, ClipTitleButton } from "@/components/clip-extras";
 import {
   ACTIVE_POST_STATUSES,
   type SocialConnection,
@@ -560,10 +560,10 @@ export default function TaskPage() {
     }
   };
 
-  const handleExportClip = async (clipId: string, fallbackFilename: string) => {
+  const handleExportClip = async (clip: Clip) => {
     if (!session?.user?.id || !task?.id) return;
 
-    const response = await fetch(`${taskApiUrl}/${task.id}/clips/${clipId}/export?preset=${exportPreset}`, {
+    const response = await fetch(`${taskApiUrl}/${task.id}/clips/${clip.id}/export?preset=${exportPreset}`, {
       cache: "no-store",
     });
 
@@ -573,7 +573,7 @@ export default function TaskPage() {
     }
 
     const blob = await response.blob();
-    downloadBlob(blob, `${fallbackFilename.replace(/\.mp4$/i, "")}_${exportPreset}.mp4`);
+    downloadBlob(blob, clipFileName(clip, ` (${exportPreset})`));
     void trackClipExport({ userId: session.user.id, surface: "task", format: exportPreset });
   };
 
@@ -582,14 +582,14 @@ export default function TaskPage() {
       const link = document.createElement("a");
       const url = getClipUrl(clip.video_url, clip.filename);
       link.href = `${url}${url.includes("?") ? "&" : "?"}download=true`;
-      link.download = clip.filename;
+      link.download = clipFileName(clip);
       document.body.appendChild(link);
       link.click();
       link.remove();
       if (session?.user?.id) void trackClipExport({ userId: session.user.id, surface: "task", format: "original" });
       return;
     }
-    void runAction(clip.id, () => handleExportClip(clip.id, clip.filename));
+    void runAction(clip.id, () => handleExportClip(clip));
   };
 
   const handleCopyShareLink = async () => {
@@ -907,6 +907,14 @@ export default function TaskPage() {
         hookTypeLabel={getHookTypeLabel}
         actions={focusedClip && task && isTaskSettled(task.status) ? (
           <>
+            {!readOnly && (
+              <ClipTitleButton
+                key={`title-${focusedClip.id}`}
+                taskId={task.id}
+                clip={focusedClip}
+                onChanged={() => fetchTaskStatus(0, 0, true)}
+              />
+            )}
             <ClipCoverButton taskId={task.id} clip={focusedClip} />
             {!readOnly && (
               <ClipAdjustButton

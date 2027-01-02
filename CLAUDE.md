@@ -227,8 +227,10 @@ The same code runs as a single-user app on the customer's PC (the web stays as i
   minutes. An update never runs the old version's uninstaller over the same folder (`kortesSkipOldUninstaller`): it
   renames the whole folder, which fails while any program holds it, after the resources were already gone (up to 1.0.27:
   "Falha ao desinstalar os arquivos do aplicativo antigo: 2" and a Kortes that no longer opened). With the resources
-  themselves in use, the page asks to close programs and nothing changes. What the app left running is stopped first
-  (`kortesStopLeftovers`; the stock check misses a single process). Test it with a tiny `--prepackaged` app of another
+  themselves in use, the page asks to close programs and nothing changes. `kortesCloseApp` replaces the stock "is it running?"
+  check (it gave up after two tries with "can't close Kortes", missed a single leftover process and broke on an
+  apostrophe in the path): it asks once, stops the app and what it started for up to 10 s, and offers to close an app
+  opened as administrator with the Windows permission. `Kortes.exe` goes away before the copy, so nobody opens it midway. Test it with a tiny `--prepackaged` app of another
   appId and this script; two installers of the same app at once: the second leaves with code 2. The app leaves the
   install folder at startup (`process.chdir`), so a browser it opens does not hold it.
 - **Opening screen** (`desktop/src/splash.js`): a bar with its percentage. The long part is the backend loading its

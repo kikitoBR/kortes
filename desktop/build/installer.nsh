@@ -14,10 +14,8 @@
 ;    that no longer opened (up to 1.0.27). The new files are copied over what stays;
 ;  - when the resources themselves are in use, the page says so and nothing was changed.
 
-; The stock check below needs these; the template loads them only when
-; customCheckAppRunning is not defined.
-!include "getProcessInfo.nsh"
-Var pid
+Var kortesPowerShell ; 1 when PowerShell answers (the template's own variable comes too late for a function)
+Var kortesRunning ; 1 while the app, or anything it started, is still running
 
 ; Delete, in the background and hidden, every "<install dir>.antigo-*" folder left
 ; by this or an earlier run (a reboot mid-delete leaves one behind).
@@ -25,16 +23,63 @@ Var pid
   ExecShell "" "$SYSDIR\cmd.exe" '/c for /d %d in ("$INSTDIR.antigo-*") do rd /s /q "%d"' SW_HIDE
 !macroend
 
-; Stop what the old version left running. The stock check counts with ".Count", which is
-; empty in Windows PowerShell for a single process, so one leftover service was never
-; seen; and it pastes the folder inside quotes, which an apostrophe in the path breaks.
-!macro kortesStopLeftovers
-  ${If} $IsPowerShellAvailable == 0
-    Push $0
+; Is anything from the install folder running (1 in $kortesRunning)? With STOP "1" it is
+; also stopped, for up to ~10 s: the app first, since it starts again a part that stops.
+; Replaces the stock check, which tried twice and gave up with "can't close Kortes",
+; never saw a single leftover process (".Count" is empty for one in Windows PowerShell)
+; and broke on an apostrophe in the path. An app opened as administrator hides its path:
+; it is known by its name.
+!macro kortesProcesses STOP
+  Push $0
+  ${If} $kortesPowerShell == 1
     System::Call 'kernel32::SetEnvironmentVariable(t "KORTES_DIR", t "$INSTDIR\")i'
-    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "foreach ($$n in 1..10) { $$p = @(Get-CimInstance -ClassName Win32_Process | ? { $$_.Path -and $$_.Path.StartsWith($$env:KORTES_DIR, 'OrdinalIgnoreCase') -and $$_.Name -notlike 'Uninstall*' }); if ($$p.Length -eq 0) { break }; $$p | % { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 300 }"`
+    System::Call 'kernel32::SetEnvironmentVariable(t "KORTES_STOP", t "${STOP}")i'
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "foreach ($$n in 1..25) { $$p = @(Get-CimInstance -ClassName Win32_Process | ? { ($$_.Path -and $$_.Path.StartsWith($$env:KORTES_DIR, 'OrdinalIgnoreCase') -and $$_.Name -notlike 'Uninstall*' -and $$_.Name -notlike 'KortesSetup*') -or (-not $$_.Path -and $$_.Name -eq '${APP_EXECUTABLE_FILENAME}') } | Sort-Object { $$_.Name -ne '${APP_EXECUTABLE_FILENAME}' }); if ($$p.Length -eq 0) { exit 0 }; if ($$env:KORTES_STOP -ne '1') { exit 7 }; $$p | % { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 300 }; exit 7"`
     Pop $0
+    ${If} $0 == 7
+      StrCpy $kortesRunning 1
+    ${Else}
+      StrCpy $kortesRunning 0
+    ${EndIf}
+  ${Else}
+    !if "${STOP}" == "1"
+      nsExec::Exec `"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
+      Pop $0
+      Sleep 1500
+    !endif
+    nsExec::Exec `"$SYSDIR\cmd.exe" /C tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
     Pop $0
+    ${If} $0 == 0
+      StrCpy $kortesRunning 1
+    ${Else}
+      StrCpy $kortesRunning 0
+    ${EndIf}
+  ${EndIf}
+  Pop $0
+!macroend
+
+; Close the app (asked once, unless it is the app itself updating) and all it started.
+!macro kortesCloseApp
+  ${If} ${isUpdated}
+    ; The app is on its way out by itself.
+    Sleep 1500
+  ${EndIf}
+  !insertmacro kortesProcesses "0"
+  ${If} $kortesRunning == 1
+    ${IfNot} ${isUpdated}
+      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "O Kortes está aberto. Clique em OK para fechá-lo e continuar.$\r$\n$\r$\nSe ele estiver cortando um vídeo, o trabalho continua quando você abrir o Kortes de novo." /SD IDOK IDOK +2
+      Quit
+    ${EndIf}
+    DetailPrint "Fechando o Kortes..."
+    !insertmacro kortesProcesses "1"
+    ${DoWhile} $kortesRunning == 1
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "O Kortes não fechou. Ele pode ter sido aberto como administrador.$\r$\n$\r$\nClique em Repetir e, se o Windows pedir permissão, clique em Sim: o instalador fecha o Kortes e continua.$\r$\n$\r$\nSe não resolver, clique em Cancelar, reinicie o computador e abra este instalador de novo." /SD IDCANCEL IDRETRY +3
+      SetErrorLevel 2
+      Quit
+      ExecShellWait "runas" "$SYSDIR\taskkill.exe" '/F /T /IM "${APP_EXECUTABLE_FILENAME}"' SW_HIDE
+      ClearErrors
+      !insertmacro kortesProcesses "1"
+    ${Loop}
   ${EndIf}
 !macroend
 
@@ -79,6 +124,7 @@ Var pid
   Pop $0
 !macroend
 
+; Runs after the old version is out of the way and before the new files are copied.
 ; An old version elsewhere (or one installed for all users) that could not be removed
 ; does not stop the new one.
 !macro kortesIgnoreOldUninstaller
@@ -90,13 +136,21 @@ Var pid
 !macroend
 !macro customUnInstallCheck
   !insertmacro kortesIgnoreOldUninstaller
+  ; Nobody opens Kortes while its files are being copied: that kept the new Kortes.exe
+  ; from being written.
+  Delete "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  ${If} ${Errors}
+    !insertmacro kortesProcesses "1"
+    Delete "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  ${EndIf}
+  ClearErrors
 !macroend
 !macro customUnInstallCheckCurrentUser
   !insertmacro kortesIgnoreOldUninstaller
 !macroend
 
 ; Runs where the stock "is the app running?" check runs: before the old version is
-; removed. It keeps that check and then clears the way.
+; removed. It closes the app and then clears the way.
 !macro customCheckAppRunning
   !ifndef BUILD_UNINSTALLER
     ; An update is started by the app, whose working folder is the install folder
@@ -107,8 +161,10 @@ Var pid
     SetOutPath $TEMP
   !endif
   !insertmacro IS_POWERSHELL_AVAILABLE
-  !insertmacro _CHECK_APP_RUNNING
-  !insertmacro kortesStopLeftovers
+  ${If} $IsPowerShellAvailable == 0
+    StrCpy $kortesPowerShell 1
+  ${EndIf}
+  !insertmacro kortesCloseApp
   !ifndef BUILD_UNINSTALLER
     ${IfNot} ${Silent}
       !insertmacro MUI_HEADER_TEXT "Instalando o Kortes" "Leva de 1 a 3 minutos. Pode deixar esta janela aberta."

@@ -3,6 +3,7 @@
 
 const { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, shell } = require("electron");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 const { layout } = require("./paths");
@@ -13,6 +14,16 @@ const { splashHtml } = require("./splash");
 // window is hidden and stops painting it, so Kortes looked frozen until an
 // Alt+Tab forced a repaint. Painting is cheap here; always paint.
 app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+
+// The shortcut starts Kortes inside its own install folder. Whatever Kortes opens (a browser
+// at a link) would inherit it and hold that folder after Kortes closed, in the way of an update.
+if (app.isPackaged) {
+  try {
+    process.chdir(os.homedir());
+  } catch {
+    // Stays where it is.
+  }
+}
 
 let mainWindow = null;
 let services = null;

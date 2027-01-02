@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 
@@ -127,3 +128,19 @@ def test_process_returns_mediapipe_shaped_results():
         "_Empty", (), {"setInputSize": lambda self, s: None, "detect": lambda self, i: (1, None)}
     )()
     assert detector.process(np.zeros((360, 640, 3), dtype=np.uint8)).detections is None
+
+
+def test_detectors_load_from_a_folder_with_an_accent(monkeypatch, tmp_path):
+    """A Windows user called "Márcio": OpenCV itself cannot open such a path."""
+    folder = tmp_path / "Márcio Ávila"
+    folder.mkdir()
+    model = folder / "yunet.onnx"
+    model.write_bytes(face_detection.YUNET_MODEL_PATH.read_bytes())
+    assert open_yunet_detector(model) is not None
+
+    names = ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml")
+    for name in names:
+        (folder / name).write_bytes((Path(cv2.data.haarcascades) / name).read_bytes())
+    monkeypatch.setattr(cv2.data, "haarcascades", f"{folder}/")
+    for name in names:
+        assert not face_detection.open_haar_cascade(name).empty()

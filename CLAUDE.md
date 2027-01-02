@@ -561,6 +561,10 @@ Edit `backend/src/ai.py`: `simplified_system_prompt` controls selection criteria
 - On Windows a file being read cannot be replaced: the editor's status files go through `atomic_json`/`read_json` (`editor_document.py`),
   which try again, and a progress write that fails never stops the export. The app runs Python with `PYTHONUTF8=1` (`services.js`):
   in the PC's own encoding an "Á" in the user's folder or video title broke the editor, and an emoji in a caption broke the export.
+- **Windows user names with an accent** ("C:\Users\Márcio"): `initdb` cannot make the database from such an install folder, so
+  `services.js` `withPlainPath` lends it a plain path (a junction in ProgramData, gone when it ends). OpenCV on Windows cannot
+  open such a path either (`imread`, cascades, YuNet; `VideoCapture` can): hand it the file's bytes (`face_detection.py`), since the
+  failure is silent and every clip is cut in the middle. Test a new library that opens files with the app and its data in a "Márcio Ávila" folder.
 - **The editor opens a clip like the ready one** (`editor_look.py`): every render saves its framing beside the clip
   (`save_clip_framing`, in `source_map.json`), and `asset.json` hands it to the page as `camera` (path of the crop's centre
   over the source clock, plus the slow push-in) and `split` (two boxes); the draft only holds the switches

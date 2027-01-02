@@ -6,7 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { LogFile, turnFullLog } = require("../src/log-file");
-const { Services } = require("../src/services");
+const { Services, withPlainPath } = require("../src/services");
 
 const folder = () => fs.mkdtempSync(path.join(os.tmpdir(), "kortes-test-"));
 const until = async (check, seconds = 15) => {
@@ -63,4 +63,26 @@ test("closing Kortes does not start anything again", async () => {
   await until(() => child.exitCode !== null || child.signalCode !== null);
   await new Promise((resolve) => setTimeout(resolve, 1500));
   assert.equal(services.children[0].child, child);
+});
+
+test("a folder with an accent is reached by a plain path, only while it is needed", { skip: process.platform !== "win32" }, async () => {
+  const plain = folder();
+  assert.equal(await withPlainPath(plain, async (place) => place), plain);
+
+  const accented = path.join(plain, "Márcio Ávila", "share");
+  fs.mkdirSync(accented, { recursive: true });
+  fs.writeFileSync(path.join(accented, "postgres.bki"), "here");
+  let link = "";
+  const read = await withPlainPath(accented, async (place) => {
+    link = place;
+    return fs.readFileSync(path.join(place, "postgres.bki"), "utf8");
+  });
+  assert.equal(read, "here");
+  assert.match(link, /^[\x20-\x7e]+$/);
+  await assert.rejects(withPlainPath(accented, async (place) => {
+    link = place;
+    throw new Error("initdb failed");
+  }), /initdb failed/);
+  assert.ok(!fs.existsSync(path.dirname(link)));
+  assert.equal(fs.readFileSync(path.join(accented, "postgres.bki"), "utf8"), "here");
 });

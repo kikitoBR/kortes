@@ -112,6 +112,40 @@ function portOpen(port) {
   });
 }
 
+/**
+ * Calls `work` with `folder`, or, when its path has an accent ("C:\\Users\\Márcio\\..."), with a plain path to the
+ * same folder that lasts only until `work` ends: initdb writes its files' path, in the PC's own encoding, into a
+ * UTF-8 database and stops there, so Kortes never opened for that Windows user.
+ */
+async function withPlainPath(folder, work) {
+  const plain = (text) => /^[\x20-\x7e]+$/.test(text || "");
+  if (plain(folder)) return work(folder);
+  for (const base of [process.env.ProgramData, process.env.PUBLIC].filter(plain)) {
+    let place = "";
+    let link = "";
+    try {
+      place = fs.mkdtempSync(path.join(base, "kortes-"));
+      fs.symlinkSync(folder, path.join(place, "files"), "junction"); // needs no administrator
+      link = path.join(place, "files");
+    } catch {
+      if (place) fs.rmdirSync(place);
+      continue; // not allowed to write there
+    }
+    try {
+      return await work(link);
+    } finally {
+      // Only the link: the folder it points at is the installed one.
+      try {
+        fs.unlinkSync(link);
+        fs.rmdirSync(place);
+      } catch {
+        // an empty folder with a link left behind does no harm
+      }
+    }
+  }
+  return work(folder);
+}
+
 /** Secrets made once per install and kept in the data folder. */
 function loadSecrets(dataDir) {
   const file = path.join(dataDir, "secrets.json");
@@ -421,10 +455,12 @@ class Services {
       const pwFile = path.join(layout.dataDir, ".pgpass-init");
       fs.writeFileSync(pwFile, secrets.postgresPassword);
       try {
-        await run(bin("initdb"), [
-          "-D", pgData, "-U", "kortes", "--auth=scram-sha-256", `--pwfile=${pwFile}`,
-          "--encoding=UTF8", "--locale=C",
-        ]);
+        await withPlainPath(path.join(layout.postgresBin, "..", "share"), (share) =>
+          run(bin("initdb"), [
+            "-D", pgData, "-U", "kortes", "--auth=scram-sha-256", `--pwfile=${pwFile}`,
+            "--encoding=UTF8", "--locale=C", "-L", share,
+          ]),
+        );
       } finally {
         fs.rmSync(pwFile, { force: true });
       }
@@ -504,4 +540,4 @@ class Services {
   }
 }
 
-module.exports = { Services, freePort, steadyPort };
+module.exports = { Services, freePort, steadyPort, withPlainPath };

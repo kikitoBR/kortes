@@ -42,8 +42,16 @@ class YuNetFaceDetector:
     ):
         if not Path(model_path).is_file():
             raise FileNotFoundError(f"YuNet model not found: {model_path}")
+        # Handed over as bytes: on Windows OpenCV cannot open a path with an accent
+        # ("C:\\Users\\Márcio\\..."), and every clip was then cut in the middle.
         self._detector = cv2.FaceDetectorYN.create(
-            str(model_path), "", (320, 320), score_threshold, nms_threshold, top_k
+            "onnx",
+            np.frombuffer(Path(model_path).read_bytes(), np.uint8),
+            np.empty(0, np.uint8),
+            (320, 320),
+            score_threshold,
+            nms_threshold,
+            top_k,
         )
         self._input_size: Optional[Tuple[int, int]] = None
         self._max_input_width = max(64, int(max_input_width))
@@ -120,7 +128,10 @@ def open_yunet_detector(
         return None
 
 
-def open_haar_cascade():
-    return cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    )
+def open_haar_cascade(name: str = "haarcascade_frontalface_default.xml"):
+    """One of OpenCV's own cascades, read by Python (see the accent note above)."""
+    cascade = cv2.CascadeClassifier()
+    text = (Path(cv2.data.haarcascades) / name).read_text(encoding="utf-8")
+    storage = cv2.FileStorage(text, cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+    cascade.read(storage.getFirstTopLevelNode())
+    return cascade

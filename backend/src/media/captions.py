@@ -114,7 +114,8 @@ def emoji_rendering_supported() -> bool:
                 str(frame),
             ]
             if run_ffmpeg_command(command, timeout=60).returncode == 0 and frame.exists():
-                image = cv2.imread(str(frame), cv2.IMREAD_COLOR)
+                # Not imread: on Windows it cannot open a path with an accent.
+                image = cv2.imdecode(np.frombuffer(frame.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
                 if image is None:
                     raise RuntimeError("probe frame unreadable")
                 arr = image.astype(np.int16)

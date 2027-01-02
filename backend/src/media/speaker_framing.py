@@ -27,6 +27,7 @@ import cv2
 import numpy as np
 
 from .common import FACE_PRESENCE_MIN_AREA, VERTICAL_SCALE_CHAIN, logger
+from .face_detection import open_haar_cascade
 from .ffmpeg import clamp_even, round_to_even
 from .timeline import get_words_for_keep_ranges
 from .transcription import load_cached_transcript_data
@@ -225,7 +226,7 @@ def analyze_speaker_clip(input_path: Path, width: int, height: int) -> Optional[
         return None
 
     face_detector, frontal = _open_face_detectors()
-    profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
+    profile = open_haar_cascade("haarcascade_profileface.xml")
     face_samples: List[Tuple[float, List[Tuple[float, float, float, float]]]] = []
     motion: List[np.ndarray] = []
     diffs: List[Tuple[float, float]] = []
